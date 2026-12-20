@@ -8,7 +8,8 @@
     "ci_seconds": 300,
     "pre_push_seconds": 300,
     "pre_push_mutation_seconds": 0,
-    "delivery": []
+    "delivery": [],
+    "pre_push_checks": "ci"
   },
   "packages": [
     {
@@ -233,6 +234,24 @@
         "--",
         "scripts/install-launchd.sh",
         "scripts/install-systemd.sh"
+      ]
+    },
+    {
+      "name": "actionlint",
+      "role": "workflows",
+      "parallel": true,
+      "command": ["actionlint", "-no-color"]
+    },
+    {
+      "name": "zizmor",
+      "role": "ci-security",
+      "parallel": true,
+      "command": [
+        "zizmor",
+        "--strict-collection",
+        "--persona=auditor",
+        "--format=plain",
+        "."
       ]
     }
   ]

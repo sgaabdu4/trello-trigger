@@ -119,6 +119,7 @@ function writeSecretFileAtomic(filePath, content) {
   fs.renameSync(tmpPath, filePath);
 }
 
+/** @param {import('../types/internal.d.ts').RunSetupOptions} options */
 export async function runSetup({
   args,
   rootDir = defaultRootDir,
@@ -127,7 +128,7 @@ export async function runSetup({
   runServiceScript = (scriptPath) => {
     execFileSync('bash', [scriptPath], { stdio: 'inherit' });
   },
-} = {}) {
+}) {
   const envFile = path.join(rootDir, '.env');
   const publicDir = path.join(rootDir, 'public');
   const existingEnv = fs.existsSync(envFile)
@@ -150,6 +151,7 @@ export async function runSetup({
     existingEnv.ORIGIN_SHARED_SECRET || crypto.randomBytes(32).toString('hex');
   const generatedOriginSecret = !existingEnv.ORIGIN_SHARED_SECRET;
 
+  /** @type {Record<string, string | undefined>} */
   const mergedEnv = {
     HOST: existingEnv.HOST || '127.0.0.1',
     PORT: args.port || existingEnv.PORT || '4321',

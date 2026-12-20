@@ -570,7 +570,10 @@ export function createAppServer({
           if (typeof manager.assertCanReloadTargets === 'function') {
             manager.assertCanReloadTargets(validated);
           }
-          const saved = saveTargetsImpl(config.targetsFile, validated);
+          const saved = saveTargetsImpl(
+            String(config.targetsFile || ''),
+            validated
+          );
           const snapshot = manager.reloadTargets(saved);
           config.targets = saved;
           logger.info(

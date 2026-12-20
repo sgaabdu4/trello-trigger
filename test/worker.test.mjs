@@ -434,11 +434,22 @@ test('register-target.mjs registers and removes targets and src/index.mjs starts
       logger: { log() {}, info() {}, error() {} },
     });
     try {
+      const startupDone = new Promise((resolve) => {
+        const unsub = app.manager.subscribe(
+          (/** @type {{ type: string }} */ event) => {
+            if (event.type === 'state') {
+              unsub();
+              resolve(undefined);
+            }
+          }
+        );
+      });
       await new Promise((resolve) =>
         app.server.listening
           ? resolve(undefined)
           : app.server.once('listening', () => resolve(undefined))
       );
+      await startupDone;
       const addr = app.server.address();
       assert.ok(typeof addr === 'object' && addr && addr.port > 0);
       assert.deepEqual(
@@ -448,7 +459,7 @@ test('register-target.mjs registers and removes targets and src/index.mjs starts
         ['demo']
       );
 
-      // Mutate targets.json on disk and verify reloadFromDisk inspects thread-demo-2
+      // Mutate targets.json on disk and verify reloadFromDisk triggers inspection of thread-demo-2
       fs.writeFileSync(
         path.join(tmpDir, 'targets.json'),
         JSON.stringify([
@@ -462,6 +473,23 @@ test('register-target.mjs registers and removes targets and src/index.mjs starts
           },
         ])
       );
+      const reloadedInspected = new Promise((resolve) => {
+        const unsub = app.manager.subscribe(
+          (
+            /** @type {{ type: string, data?: { targets?: Array<{ id?: string, activeTaskCount?: number }> } }} */ event
+          ) => {
+            const target = event.data?.targets?.[0];
+            if (
+              event.type === 'state' &&
+              target?.id === 'reloaded-board' &&
+              target?.activeTaskCount === 2
+            ) {
+              unsub();
+              resolve(undefined);
+            }
+          }
+        );
+      });
       app.reloadFromDisk();
       assert.deepEqual(
         app.config.targets.map((/** @type {{ id: string }} */ t) => t.id),
@@ -473,11 +501,7 @@ test('register-target.mjs registers and removes targets and src/index.mjs starts
           .targets.map((/** @type {{ id: string }} */ t) => t.id),
         ['reloaded-board']
       );
-      for (let attempt = 0; attempt < 15; attempt += 1) {
-        await app.manager.pollAll();
-        if (app.manager.getSnapshot().targets[0]?.activeTaskCount === 2) break;
-        await new Promise((resolve) => setTimeout(resolve, 10));
-      }
+      await reloadedInspected;
       assert.equal(app.manager.getSnapshot().targets[0]?.activeTaskCount, 2);
     } finally {
       app.manager.stop();

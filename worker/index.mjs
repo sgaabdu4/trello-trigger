@@ -17,6 +17,7 @@ const PUBLIC_PWA_PATHS = new Set([
 
 const textEncoder = new TextEncoder();
 
+/** @param {Uint8Array} bytes */
 function toBase64Url(bytes) {
   let binary = '';
   for (const b of bytes) binary += String.fromCharCode(b);
@@ -26,6 +27,7 @@ function toBase64Url(bytes) {
     .replace(/=+$/g, '');
 }
 
+/** @param {string} str */
 function fromBase64Url(str) {
   const normalized = str.replace(/-/g, '+').replace(/_/g, '/');
   const pad = (4 - (normalized.length % 4)) % 4;
@@ -35,6 +37,7 @@ function fromBase64Url(str) {
   return out;
 }
 
+/** @param {string} secret */
 async function importHmacKey(secret) {
   return crypto.subtle.importKey(
     'raw',
@@ -45,6 +48,7 @@ async function importHmacKey(secret) {
   );
 }
 
+/** @param {string} email @param {string} secret */
 async function signSession(email, secret) {
   const nowSec = Math.floor(Date.now() / 1000);
   const payload = {
@@ -60,6 +64,7 @@ async function signSession(email, secret) {
   return `${payloadB64}.${toBase64Url(sig)}`;
 }
 
+/** @param {string | null} cookieValue @param {string} secret */
 async function verifySession(cookieValue, secret) {
   if (!cookieValue || !secret) return null;
   const dot = cookieValue.indexOf('.');
@@ -93,6 +98,7 @@ async function verifySession(cookieValue, secret) {
   }
 }
 
+/** @param {Request} request @param {string} name */
 function getCookie(request, name) {
   const header = request.headers.get('cookie') || '';
   for (const part of header.split(';')) {
@@ -106,6 +112,7 @@ function getCookie(request, name) {
   return null;
 }
 
+/** @param {Record<string, string>} [extra] */
 function securityHeaders(extra = {}) {
   return {
     'X-Content-Type-Options': 'nosniff',
@@ -119,6 +126,7 @@ function securityHeaders(extra = {}) {
   };
 }
 
+/** @param {unknown} body @param {number} [status] @param {Record<string, string>} [extraHeaders] */
 function jsonResponse(body, status = 200, extraHeaders = {}) {
   return new Response(JSON.stringify(body), {
     status,
@@ -130,6 +138,7 @@ function jsonResponse(body, status = 200, extraHeaders = {}) {
   });
 }
 
+/** @param {Request} request */
 function checkSameOriginPost(request) {
   if (request.headers.get('x-requested-with') !== 'trello-trigger') {
     return false;
@@ -154,6 +163,7 @@ function checkSameOriginPost(request) {
   return true;
 }
 
+/** @param {Required<import('../types/internal.d.ts').WorkerEnv>} env @param {string} pathnameAndQuery @param {RequestInit} [init] */
 async function fetchOrigin(env, pathnameAndQuery, init = {}) {
   const headers = new Headers(init.headers || {});
   headers.set('x-origin-token', env.ORIGIN_SHARED_SECRET);
@@ -167,10 +177,16 @@ async function fetchOrigin(env, pathnameAndQuery, init = {}) {
 }
 
 export default {
+  /** @param {Request} request @param {import('../types/internal.d.ts').WorkerEnv} env */
   async fetch(request, env) {
     if (!env.ORIGIN_SHARED_SECRET || !env.SESSION_SECRET || !env.VPC_ORIGIN) {
       return jsonResponse({ error: 'Worker is not configured yet.' }, 503);
     }
+    const configuredEnv = {
+      ORIGIN_SHARED_SECRET: env.ORIGIN_SHARED_SECRET,
+      SESSION_SECRET: env.SESSION_SECRET,
+      VPC_ORIGIN: env.VPC_ORIGIN,
+    };
 
     const url = new URL(request.url);
     const { pathname, search } = url;
@@ -198,7 +214,9 @@ export default {
     // Public PWA icons/manifest so Android Home Screen works cleanly
     if (request.method === 'GET' && PUBLIC_PWA_PATHS.has(pathname)) {
       try {
-        const upstream = await fetchOrigin(env, pathname, { method: 'GET' });
+        const upstream = await fetchOrigin(configuredEnv, pathname, {
+          method: 'GET',
+        });
         const headers = new Headers(upstream.headers);
         for (const [k, v] of Object.entries(securityHeaders())) {
           headers.set(k, v);
@@ -220,14 +238,18 @@ export default {
       try {
         const body = await request.text();
         const clientIp = request.headers.get('cf-connecting-ip') || 'unknown';
-        const upstream = await fetchOrigin(env, '/internal/auth/request-otp', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'x-forwarded-for': clientIp,
-          },
-          body,
-        });
+        const upstream = await fetchOrigin(
+          configuredEnv,
+          '/internal/auth/request-otp',
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'x-forwarded-for': clientIp,
+            },
+            body,
+          }
+        );
         const data = await upstream.json().catch(() => ({}));
         return jsonResponse(data, upstream.status);
       } catch {
@@ -244,19 +266,29 @@ export default {
       }
       try {
         const body = await request.text();
-        const upstream = await fetchOrigin(env, '/internal/auth/verify-otp', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body,
-        });
-        const data = await upstream.json().catch(() => ({}));
-        if (!upstream.ok || !data.ok || !data.email) {
+        const upstream = await fetchOrigin(
+          configuredEnv,
+          '/internal/auth/verify-otp',
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body,
+          }
+        );
+        const rawData = await upstream.json().catch(() => ({}));
+        const data = rawData && typeof rawData === 'object' ? rawData : {};
+        const okVal = 'ok' in data && Boolean(data.ok);
+        const emailVal =
+          'email' in data && typeof data.email === 'string' ? data.email : '';
+        const errVal =
+          'error' in data && typeof data.error === 'string' ? data.error : '';
+        if (!upstream.ok || !okVal || !emailVal) {
           return jsonResponse(
-            { error: data.error || 'Invalid or expired code.' },
+            { error: errVal || 'Invalid or expired code.' },
             upstream.status === 200 ? 401 : upstream.status
           );
         }
-        const token = await signSession(data.email, env.SESSION_SECRET);
+        const token = await signSession(emailVal, configuredEnv.SESSION_SECRET);
         const cookie = `${COOKIE_NAME}=${encodeURIComponent(token)}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${SESSION_TTL_SECONDS}`;
         return jsonResponse({ ok: true }, 200, { 'Set-Cookie': cookie });
       } catch {
@@ -278,7 +310,7 @@ export default {
     // Verify signed session cookie
     const session = await verifySession(
       getCookie(request, COOKIE_NAME),
-      env.SESSION_SECRET
+      configuredEnv.SESSION_SECRET
     );
 
     if (pathname === '/login') {
@@ -332,11 +364,15 @@ export default {
     }
 
     try {
-      const upstream = await fetchOrigin(env, `${pathname}${search}`, {
-        method: request.method,
-        headers: forwardHeaders,
-        ...(forwardBody !== undefined ? { body: forwardBody } : {}),
-      });
+      const upstream = await fetchOrigin(
+        configuredEnv,
+        `${pathname}${search}`,
+        {
+          method: request.method,
+          headers: forwardHeaders,
+          ...(forwardBody !== undefined ? { body: forwardBody } : {}),
+        }
+      );
 
       const outHeaders = new Headers(upstream.headers);
       for (const [k, v] of Object.entries(securityHeaders())) {

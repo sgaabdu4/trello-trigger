@@ -35,6 +35,7 @@ const LOGO_CANDIDATES = [
   'web/favicon.png',
 ];
 
+/** @param {unknown} raw */
 export function slugifyProjectId(raw) {
   const slug = String(raw || '')
     .toLowerCase()
@@ -45,6 +46,7 @@ export function slugifyProjectId(raw) {
   return /^[a-z0-9][a-z0-9_-]{0,39}$/.test(slug) ? slug : 'project';
 }
 
+/** @param {unknown} dirName */
 export function formatDisplayName(dirName) {
   return String(dirName || 'Project')
     .replace(/[-_](platform|monorepo|app|web)$/i, '')
@@ -54,6 +56,7 @@ export function formatDisplayName(dirName) {
     .join(' ');
 }
 
+/** @param {string} projectPath */
 export function findProjectLogo(projectPath) {
   for (const rel of LOGO_CANDIDATES) {
     const full = path.join(projectPath, rel);
@@ -78,6 +81,7 @@ export function findProjectLogo(projectPath) {
   return null;
 }
 
+/** @param {string} filePath */
 function isValidLogoFile(filePath) {
   try {
     const stat = fs.statSync(filePath);
@@ -91,6 +95,7 @@ function isValidLogoFile(filePath) {
   }
 }
 
+/** @param {{ logoSourcePath?: string | null, targetId: string, publicDir: string }} options */
 export function copyProjectLogo({ logoSourcePath, targetId, publicDir }) {
   if (!logoSourcePath || !isValidLogoFile(logoSourcePath)) return null;
   if (!/^[a-z0-9][a-z0-9_-]{0,39}$/.test(targetId)) {
@@ -105,6 +110,7 @@ export function copyProjectLogo({ logoSourcePath, targetId, publicDir }) {
   return `/logos/${destName}`;
 }
 
+/** @param {import('../types/internal.d.ts').ThreadSummary[]} threads */
 export function pickCoordinatorThread(threads) {
   if (!Array.isArray(threads)) return null;
   const active = threads.filter((t) => t && !t.archived && !t.parentThreadId);
@@ -114,6 +120,7 @@ export function pickCoordinatorThread(threads) {
   return byTitle || active[0] || null;
 }
 
+/** @param {string} projectPath */
 export function readTrelloConfig(projectPath) {
   const file = path.join(projectPath, 'trello.json');
   if (!fs.existsSync(file)) return null;
@@ -138,9 +145,12 @@ export function readTrelloConfig(projectPath) {
   }
 }
 
+/** @param {string[] | undefined} scanDirs @param {number} [maxDepth] */
 function collectTrelloRepos(scanDirs, maxDepth = 2) {
+  /** @type {Set<string>} */
   const found = new Set();
 
+  /** @param {string} dir @param {number} depth */
   function walk(dir, depth) {
     if (depth > maxDepth) return;
     let entries;
@@ -203,7 +213,10 @@ export async function discoverBoards({
     if (typeof t3Client?.listProjectThreads === 'function') {
       const threads = await t3Client.listProjectThreads(projectPath);
       if (existing) {
-        const matched = threads.find((t) => t.threadId === existing.threadId);
+        const matched = threads.find(
+          (/** @type {{ threadId?: string }} */ t) =>
+            t.threadId === existing.threadId
+        );
         threadTitle = matched?.title || null;
       } else {
         const picked = pickCoordinatorThread(threads);
@@ -231,6 +244,7 @@ export async function discoverBoards({
   return results;
 }
 
+/** @param {string} targetsFile @param {Array<Record<string, unknown>>} targets */
 export function saveTargetsFile(targetsFile, targets) {
   const validated = validateTargets(targets, { allowEmpty: true });
   const serializable = validated.map((t) => {

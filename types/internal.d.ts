@@ -235,3 +235,76 @@ export interface OriginCall {
   contentType: string | null;
   body: unknown;
 }
+
+export interface WorkerEnv {
+  ORIGIN_SHARED_SECRET?: string;
+  SESSION_SECRET?: string;
+  VPC_ORIGIN?: {
+    fetch: (url: string, init?: RequestInit) => Promise<Response>;
+  };
+}
+
+export interface ThreadSummary {
+  threadId?: string;
+  title?: string;
+  status?: string;
+  archived?: boolean;
+  parentThreadId?: string | null;
+  activeRunId?: string | null;
+  latestRunId?: string | null;
+  updatedAt?: string | null;
+  pendingBackgroundTasks?: unknown[];
+  pullRequests?: Array<{ watching?: boolean }>;
+  blockedOnThreadWait?: boolean;
+  waitingForInput?: boolean;
+  pendingRequestCount?: number;
+}
+
+export interface CoordinatorLease {
+  live: boolean;
+  runId: string | null;
+  startedAt: string | null;
+}
+
+export interface SetupArgs {
+  help?: boolean;
+  installService?: boolean;
+  json?: boolean;
+  'no-service'?: boolean;
+  'no-restart'?: boolean;
+  project?: string;
+  id?: string;
+  name?: string;
+  board?: string;
+  thread?: string;
+  logo?: string;
+  every?: string;
+  host?: string;
+  port?: string;
+  't3-bin'?: string;
+  'app-url'?: string;
+  'owner-name'?: string;
+  'origin-secret'?: string;
+  'origin-secret-file'?: string;
+  'allowed-emails'?: string;
+  'admin-emails'?: string;
+  'scan-dirs'?: string;
+  'email-to'?: string;
+  'email-from'?: string;
+  'resend-api-key'?: string;
+  'resend-api-key-file'?: string;
+  'resend-key-file'?: string;
+  'smtp-host'?: string;
+  'smtp-port'?: string;
+  'smtp-user'?: string;
+  'smtp-pass'?: string;
+  'smtp-pass-file'?: string;
+}
+
+export interface RunSetupOptions {
+  args: SetupArgs;
+  rootDir?: string;
+  platform?: NodeJS.Platform;
+  t3ClientFactory?: (t3Bin: string) => Pick<T3Client, 'listProjectThreads'>;
+  runServiceScript?: (scriptPath: string) => void;
+}

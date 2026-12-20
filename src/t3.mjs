@@ -13,6 +13,7 @@ const ACTIVE_THREAD_STATUSES = new Set([
   'waiting',
 ]);
 
+/** @param {string} projectPath */
 function resolveGitDir(projectPath) {
   const dotGit = path.join(projectPath, '.git');
   try {
@@ -37,9 +38,10 @@ function resolveGitDir(projectPath) {
   return null;
 }
 
+/** @param {string} projectPath @param {number} [everyMinutes] @param {number} [nowMs] */
 export function readCoordinatorLease(
   projectPath,
-  everyMinutes,
+  everyMinutes = 58,
   nowMs = Date.now()
 ) {
   const gitDir = resolveGitDir(projectPath);
@@ -69,6 +71,7 @@ export function readCoordinatorLease(
   }
 }
 
+/** @param {import('../types/internal.d.ts').ThreadSummary | null | undefined} thread @param {import('../types/internal.d.ts').CoordinatorLease | null | undefined} lease */
 export function summarizeThreadState(thread, lease) {
   const status = String(thread?.status || 'unknown');
   const activeRunId = thread?.activeRunId || null;
@@ -120,6 +123,7 @@ export function createT3Client({
     PATH: `/opt/homebrew/bin:/usr/local/bin:${process.env.PATH || '/usr/bin:/bin'}`,
   };
 
+  /** @param {string[]} args @param {number} [customTimeoutMs] */
   async function runT3(args, customTimeoutMs = timeoutMs) {
     const { stdout } = await execFileImpl(t3Bin, args, {
       env: childEnv,
@@ -130,6 +134,7 @@ export function createT3Client({
   }
 
   return {
+    /** @param {{ id: string, threadId: string, projectPath: string, everyMinutes?: number }} target @param {number} [nowMs] */
     async inspectTarget(target, nowMs = Date.now()) {
       const stdout = await runT3([
         'thread',
@@ -152,6 +157,7 @@ export function createT3Client({
       return summarizeThreadState(thread, lease);
     },
 
+    /** @param {string} projectPath @returns {Promise<import('../types/internal.d.ts').ThreadSummary[]>} */
     async listProjectThreads(projectPath) {
       try {
         const stdout = await runT3(
@@ -169,6 +175,7 @@ export function createT3Client({
       }
     },
 
+    /** @param {{ threadId: string, prompt: string }} target */
     async triggerTarget(target) {
       await runT3(['thread', 'send', target.threadId, target.prompt]);
     },
