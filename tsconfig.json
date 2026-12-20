@@ -1,0 +1,17 @@
+{
+  "compilerOptions": {
+    "strict": true,
+    "allowJs": true,
+    "checkJs": true,
+    "noEmit": true
+  },
+  "include": [
+    "public",
+    "scripts",
+    "src",
+    "worker",
+    "test",
+    "tests",
+    ".hooks/untrusted-input.d.ts"
+  ]
+}

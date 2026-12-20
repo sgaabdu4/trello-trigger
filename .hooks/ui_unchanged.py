@@ -1,0 +1,206 @@
+"""The plan's `N/A — unchanged:` pair: equal captures of the base and the head at every width."""
+
+import re
+from collections.abc import Mapping, Sequence
+from pathlib import Path
+
+from ui_proof import (
+    CAPTURE_NAME,
+    UNCHANGED_LINE,
+    Problem,
+    browser_record_files,
+    finding_rules,
+    off_surface,
+    problem_text,
+)
+
+
+def _before_recovery(
+    commits: tuple[Path, str, str],
+    stem: str,
+    after: Mapping[str, object],
+    width: int,
+    taken: object = None,
+) -> Problem | None:
+    from ui_regress import base_capture_recovery
+
+    advice = base_capture_recovery(*commits, stem, after, before=True, taken=taken)
+    if not advice:
+        return None
+    return Problem(
+        f"{width} px", "the unchanged pair needs a matching Before capture", advice
+    )
+
+
+def _unchanged_width_problem(
+    root: Path,
+    by_image: Mapping[str, tuple[Path, dict[str, object]]],
+    stems: list[str],
+    width: int,
+    head: str,
+    base: str,
+    *,
+    routes: Sequence[str],
+    allow_dirty_after: bool,
+    min_mtime_ns: int,
+) -> str | Problem | None:
+    from capture_fresh import base_capture_counts, capture_current
+
+    before_entry = by_image.get(f"{stems[0]}-{width}.png")
+    after_entry = by_image.get(f"{stems[1]}-{width}.png")
+    missing = f"the unchanged pair has no measured record at {width} px; capture it at every width"
+    if after_entry is None:
+        return missing
+    after_path, after = after_entry
+    commits = root, base, head
+    after_counts = capture_current(root, after, head, allow_dirty=True)
+    if before_entry is None:
+        return (
+            _before_recovery(commits, stems[0], after, width) or missing
+            if after_counts and not off_surface(str(after.get("route", "")), routes)
+            else missing
+        )
+    _, before = before_entry
+    for side, record in (("Before", before), ("After", after)):
+        if off_surface(str(record.get("route", "")), routes):
+            return (
+                f"the unchanged {side} capture {record['image']} is of the page "
+                f"{record.get('route') or 'unknown'}, but the plan names {', '.join(routes)}; capture the changed screen"
+            )
+    same_bytes = before["sha256"] == after["sha256"]
+    before_counts = same_bytes and base_capture_counts(
+        root, before, base, head, allow_dirty=True, require_ancestor=False
+    )
+    taken = None if same_bytes else before.get("commit")
+    if (
+        after_counts
+        and not before_counts
+        and (problem := _before_recovery(commits, stems[0], after, width, taken))
+    ):
+        return problem
+    if not same_bytes:
+        return f"the unchanged pair differs at {width} px; the screen changed, so write a real ux_reference"
+    if not (before_counts and after_counts):
+        return (
+            f"the unchanged pair must be a Before taken at the base ({base[:12]}) and an After taken at the head ({head[:12]}) at {width} px, "
+            "or taken at an earlier clean commit from which only test files, plans and Hard Eng files changed since"
+        )
+    if before.get("dirty") or (not allow_dirty_after and after.get("dirty")):
+        return f"the unchanged pair was taken with uncommitted changes at {width} px; commit and capture again"
+    if min_mtime_ns and after_path.stat().st_mtime_ns < min_mtime_ns:
+        return f"the unchanged pair predates the latest UI edit at {width} px; capture again"
+    return _unchanged_findings_problem(before, after, width, commits)
+
+
+def _unchanged_findings_problem(
+    before: Mapping[str, object],
+    after: Mapping[str, object],
+    width: int,
+    commits: tuple[Path, str, str],
+) -> str | Problem | None:
+    from ui_position import position_replay_recovery
+    from ui_proof import _stem
+    from ui_regress import (
+        COVER_RULE_UPGRADE,
+        base_capture_recovery,
+        compare_findings,
+        cover_rule_recovery,
+    )
+
+    if cover_rule_recovery(before, after):
+        advice = base_capture_recovery(*commits, _stem(before), after, before=True)
+        reason = f"the unchanged pair uses different cover rules at {width} px"
+        return (
+            Problem(f"{width} px", reason, advice)
+            if advice
+            else f"{reason}. {COVER_RULE_UPGRADE}"
+        )
+    new, same_screen = compare_findings(after, before)
+    if recovery := position_replay_recovery(after, new, base=before):
+        advice = base_capture_recovery(
+            *commits, _stem(before), after, positional=True, before=True
+        )
+        return (
+            Problem(
+                f"{width} px",
+                "the unchanged pair needs comparable positions",
+                f"{advice}. {recovery}",
+            )
+            if advice
+            else recovery
+        )
+    if not same_screen:
+        return f"the unchanged pair must show the same screen at {width} px before it can compare positional findings"
+    if new:
+        if advice := base_capture_recovery(
+            *commits, _stem(before), after, before=True, taken=before.get("commit")
+        ):
+            return Problem(
+                f"{width} px",
+                "the Before capture lacks the findings of the After capture",
+                advice,
+            )
+        return f"the unchanged After capture {after['image']} has findings that the Before capture did not record ({finding_rules({'findings': new})}); fix the screen and capture again"
+    return None
+
+
+def pair_stems(source: Path, found: re.Match[str]) -> tuple[list[str], str]:
+    """The capture names of the plan's unchanged pair, or the first link that names no capture in `.hard-eng/browser`."""
+    folder = (source / ".hard-eng/browser").resolve()
+    stems = []
+    for link in (found[1], found[2]):
+        path = (source / link).resolve()
+        name = CAPTURE_NAME.fullmatch(path.name)
+        if path.parent != folder or name is None:
+            return [], link
+        stems.append(name[1])
+    return stems, ""
+
+
+def unchanged_problem(
+    root: Path,
+    reference: str,
+    head: str,
+    base: str,
+    *,
+    routes: Sequence[str] = (),
+    allow_dirty_after: bool = False,
+    min_mtime_ns: int = 0,
+    evidence: Path | None = None,
+) -> str | None:
+    """The plan's `N/A — unchanged:` pair: equal captures at every width, the Before at the base and the After at the head (or at an earlier commit that counts, see capture_fresh.capture_current), each from a clean checkout. `root` is the checkout that holds the head; the records are in `evidence` when it is another folder."""
+    from browser import WIDTHS
+
+    found = UNCHANGED_LINE.match(reference)
+    if found is None:
+        return None
+    source = evidence or root
+    stems, wrong = pair_stems(source, found)
+    if not wrong and stems[0] == stems[1]:
+        return "the unchanged pair needs separate Before and After captures"
+    if wrong:
+        return (
+            f"the unchanged pair must name captures in .hard-eng/browser, not {wrong}"
+        )
+    by_image = {
+        str(record["image"]): (path, record)
+        for path, record in browser_record_files(source)
+    }
+    problems = [
+        problem if isinstance(problem, Problem) else Problem(f"{width} px", problem)
+        for width in WIDTHS
+        if (
+            problem := _unchanged_width_problem(
+                root,
+                by_image,
+                stems,
+                width,
+                head,
+                base,
+                routes=routes,
+                allow_dirty_after=allow_dirty_after,
+                min_mtime_ns=min_mtime_ns,
+            )
+        )
+    ]
+    return problem_text("the unchanged pair", problems)

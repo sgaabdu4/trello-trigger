@@ -1,0 +1,241 @@
+"""What the agent's own transcript (Claude Code's session log, Codex's rollout) shows: the words the person typed in this session, and whether Hard Eng refused a merge of the agent. Hook feedback, tool results, summaries, notices and messages that the harness relays are not the person's words."""
+
+import json
+import os
+import re
+from collections.abc import Callable
+from pathlib import Path
+
+from gate_config import JsonObject
+
+PERSON_LINE = re.compile(rb'"type":\s*"(?:user|UserMessage|queued_command)"')
+TOOL_RESULT = re.compile(rb'"type":\s*"tool_result"').search
+HUMAN = {"kind": "human"}
+RELAYED = (
+    '[T3 Code: the agent in T3 thread "',
+    "[T3 Code: this message came through T3 Code's tools, not from the user",
+    '[T3 Code: scheduled task "',
+    "Delegated task node:delegated-task:",
+    (
+        "Note: the T3 server restarted, and this background work was cancelled "
+        "before it finished."
+    ),
+    (
+        "Note: the agent runtime process exited, and this background work was "
+        "cancelled before it finished."
+    ),
+    (
+        "Continue where you left off. Your last turn was cut short, so a command "
+        "or other action it started may have finished or may still be running."
+    ),
+)
+WATCHED = (
+    ("Update on pull request #", ", which T3 Code is watching for you:", (), ("",)),
+    (
+        "Pull request #",
+        ", so T3 Code stopped watching it.",
+        (" was merged into ", " was closed without merging"),
+        ("", " If it is reopened, call watch_pull_request to watch it again."),
+    ),
+)
+LEADS = (*RELAYED, *(watched[0] for watched in WATCHED))
+HEAD = min(len(lead) for lead in LEADS)
+HEADS = frozenset(lead[:HEAD] for lead in LEADS)
+REFUSALS = (
+    (
+        b" hook error: Merge refused: ",
+        re.compile(rb'"(?:content|text)":\s*"PreToolUse:[^"\\\s]+\Z'),
+        False,
+    ),
+    (
+        b"rejected: policy forbids commands starting with `",
+        re.compile(rb"[^`\"\\\n]{0,40}gh pr merge`"),
+        True,
+    ),
+)
+
+
+def folded(text: str) -> str:
+    return " ".join(text.split()).lower()
+
+
+def _relayed(start: str) -> bool:
+    """True when `start` opens a message that the harness wrote. A pull request notice must fill its whole first line in the harness's form (number, link in brackets, state, closing words), because a person may open a message with `Pull request #12`."""
+    if start.startswith(RELAYED):
+        return True
+    line = start.partition("\n")[0]
+    for lead, mark, states, tails in WATCHED:
+        head, found, tail = line.partition(mark)
+        if not found or tail not in tails or not head.startswith(lead):
+            continue
+        number, _, rest = head[len(lead) :].partition(" (")
+        link, _, state = rest.partition(")")
+        if (
+            number.isdigit()
+            and link.startswith("http")
+            and " " not in link
+            and (state.startswith(states) if states else not state)
+        ):
+            return True
+    return False
+
+
+def _claude_text(entry: JsonObject) -> str:
+    if (
+        entry.get("isMeta")
+        or entry.get("isCompactSummary")
+        or ((origin := entry.get("origin")) and origin != HUMAN)
+    ):
+        return ""
+    message = entry.get("message")
+    content = message.get("content") if isinstance(message, dict) else None
+    if isinstance(content, list):
+        if any(isinstance(b, dict) and b.get("type") == "tool_result" for b in content):
+            return ""
+        content = " ".join(
+            str(b.get("text", ""))
+            for b in content
+            if isinstance(b, dict) and b.get("type") == "text"
+        )
+    text = content if isinstance(content, str) else ""
+    start = text.lstrip()
+    if start[:1] == "<" or (start[:HEAD] in HEADS and _relayed(start)):
+        return ""
+    return text
+
+
+def _queued_text(entry: JsonObject) -> str:
+    queued = entry.get("attachment")
+    if (
+        not isinstance(queued, dict)
+        or queued.get("type") != "queued_command"
+        or queued.get("commandMode") != "prompt"
+    ):
+        return ""
+    typed: JsonObject = {"content": queued.get("prompt")}
+    return _claude_text({"origin": queued.get("origin"), "message": typed})
+
+
+def _codex_text(entry: JsonObject, kind: str = "UserMessage") -> str:
+    payload = entry.get("payload")
+    item = payload.get("item") if isinstance(payload, dict) else None
+    if not isinstance(item, dict) or item.get("type") != kind:
+        return ""
+    blocks = item.get("content")
+    text = " ".join(
+        str(b.get("text", ""))
+        for b in (blocks if isinstance(blocks, list) else [])
+        if isinstance(b, dict) and b.get("type") in ("text", "Text")
+    )
+    relayed = text[:HEAD] in HEADS and kind == "UserMessage"
+    return "" if relayed and _relayed(text) else text
+
+
+def transcript(payload: JsonObject) -> bytes | None:
+    """The bytes of the transcript that the hook names, or None when it names none that can be read."""
+    path = payload.get("transcript_path")
+    if not isinstance(path, str) or not path:
+        return None
+    try:
+        return Path(path).read_bytes()
+    except OSError:
+        return None
+
+
+def merge_refused(data: bytes) -> bool:
+    """True when a tool result shows that Hard Eng refused a merge of the agent: the merge guard's PreToolUse refusal in Claude Code, or the Codex rule that forbids the merge command."""
+    for mark, shape, after in REFUSALS:
+        at = data.find(mark)
+        while at != -1:
+            end = at + len(mark)
+            if (
+                shape.match(data, end, end + 60)
+                if after
+                else shape.search(data, max(0, at - 120), at)
+            ):
+                return True
+            at = data.find(mark, end)
+    return False
+
+
+def person_in(log: Callable[[], bytes | None]) -> str | None:
+    """The folded words of the person in the transcript, or None when there is none that can be read."""
+    data = log()
+    return None if data is None else person_words(data)
+
+
+def cited_log(payload: JsonObject, session: str) -> bytes | None:
+    """The bytes of the cited session's transcript on this machine, or None when none is found: any project folder beside the hook's own transcript first, then every Claude Code config folder and the Codex sessions folder."""
+    if len(session) != 36 or not session.replace("-", "").isalnum():
+        return None
+    own = payload.get("transcript_path")
+    here = Path(own).parent.parent if isinstance(own, str) and own else None
+    home = Path.home()
+    codex = Path(os.environ.get("CODEX_HOME") or home / ".codex") / "sessions"
+    for place in (
+        *((here.glob(f"*/*{session}.jsonl"),) if here else ()),
+        home.glob(f".claude*/projects/*/{session}.jsonl"),
+        codex.rglob(f"*{session}.jsonl"),
+    ):
+        for found in place:
+            try:
+                return found.read_bytes()
+            except OSError:
+                continue
+    return None
+
+
+def read_once(payload: JsonObject) -> Callable[[], bytes | None]:
+    """The transcript reader of one hook call: the first call reads the transcript that the hook names, and each later call gives the same bytes."""
+    read: list[bytes | None] = []
+
+    def log() -> bytes | None:
+        if not read:
+            read.append(transcript(payload))
+        return read[0]
+
+    return log
+
+
+def refused_in(log: Callable[[], bytes | None]) -> bool:
+    """True when the transcript shows that Hard Eng refused a merge of the agent."""
+    data = log()
+    return data is not None and merge_refused(data)
+
+
+def person_words(data: bytes) -> str:
+    """The folded text of the person's messages."""
+    return folded(" ".join(person_messages(data)))
+
+
+def person_messages(data: bytes) -> list[str]:
+    """The text of each message that the person typed, in order."""
+    found: list[str] = []
+    end = 0
+    while match := PERSON_LINE.search(data, end):
+        end = data.find(b"\n", match.end())
+        end = len(data) if end == -1 else end
+        if TOOL_RESULT(data, match.end(), min(end, match.end() + 500)):
+            continue
+        start = data.rfind(b"\n", 0, match.start()) + 1
+        line = data[start:end]
+        if TOOL_RESULT(line):
+            continue
+        try:
+            entry = json.loads(line.decode(errors="replace"))
+        except ValueError:
+            continue
+        if not isinstance(entry, dict):
+            continue
+        found.append(typed_text(entry))
+    return found
+
+
+def typed_text(entry: JsonObject) -> str:
+    """The text that the person typed in one log row: a Claude Code user row, a Codex user message or a queued prompt; empty for any other row."""
+    kind = entry.get("type")
+    if kind == "user":
+        return _claude_text(entry)
+    if kind == "event_msg":
+        return _codex_text(entry)
+    return _queued_text(entry) if kind == "attachment" else ""
