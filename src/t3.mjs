@@ -38,10 +38,10 @@ function resolveGitDir(projectPath) {
   return null;
 }
 
-/** @param {string} projectPath @param {number} [everyMinutes] @param {number} [nowMs] */
+/** @param {string} projectPath @param {number} everyMinutes @param {number} [nowMs] */
 export function readCoordinatorLease(
   projectPath,
-  everyMinutes = 58,
+  everyMinutes,
   nowMs = Date.now()
 ) {
   const gitDir = resolveGitDir(projectPath);
@@ -134,7 +134,7 @@ export function createT3Client({
   }
 
   return {
-    /** @param {{ id: string, threadId: string, projectPath: string, everyMinutes?: number }} target @param {number} [nowMs] */
+    /** @param {{ id: string, threadId: string, projectPath: string, everyMinutes: number }} target @param {number} [nowMs] */
     async inspectTarget(target, nowMs = Date.now()) {
       const stdout = await runT3([
         'thread',

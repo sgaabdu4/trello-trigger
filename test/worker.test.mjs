@@ -433,17 +433,30 @@ test('register-target.mjs registers and removes targets and src/index.mjs starts
       registerSignals: false,
       logger: { log() {}, info() {}, error() {} },
     });
-    try {
-      const startupDone = new Promise((resolve) => {
+    /** @param {(event: { type: string, data?: { targets?: Array<{ id?: string, activeTaskCount?: number }> } }) => boolean} predicate @param {string} label */
+    const waitForManagerEvent = (predicate, label) =>
+      new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+          unsub();
+          reject(new Error(`Timed out waiting for manager event: ${label}`));
+        }, 2000);
         const unsub = app.manager.subscribe(
-          (/** @type {{ type: string }} */ event) => {
-            if (event.type === 'state') {
+          (
+            /** @type {{ type: string, data?: { targets?: Array<{ id?: string, activeTaskCount?: number }> } }} */ event
+          ) => {
+            if (predicate(event)) {
+              clearTimeout(timer);
               unsub();
               resolve(undefined);
             }
           }
         );
       });
+    try {
+      const startupDone = waitForManagerEvent(
+        (event) => event.type === 'state',
+        'startup state'
+      );
       await new Promise((resolve) =>
         app.server.listening
           ? resolve(undefined)
@@ -473,23 +486,14 @@ test('register-target.mjs registers and removes targets and src/index.mjs starts
           },
         ])
       );
-      const reloadedInspected = new Promise((resolve) => {
-        const unsub = app.manager.subscribe(
-          (
-            /** @type {{ type: string, data?: { targets?: Array<{ id?: string, activeTaskCount?: number }> } }} */ event
-          ) => {
-            const target = event.data?.targets?.[0];
-            if (
-              event.type === 'state' &&
-              target?.id === 'reloaded-board' &&
-              target?.activeTaskCount === 2
-            ) {
-              unsub();
-              resolve(undefined);
-            }
-          }
+      const reloadedInspected = waitForManagerEvent((event) => {
+        const target = event.data?.targets?.[0];
+        return (
+          event.type === 'state' &&
+          target?.id === 'reloaded-board' &&
+          target?.activeTaskCount === 2
         );
-      });
+      }, 'reloaded-board inspection');
       app.reloadFromDisk();
       assert.deepEqual(
         app.config.targets.map((/** @type {{ id: string }} */ t) => t.id),

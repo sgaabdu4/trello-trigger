@@ -45,7 +45,7 @@ export interface TargetEntry {
   trelloUrl: string;
   projectPath: string;
   threadId: string;
-  everyMinutes?: number;
+  everyMinutes: number;
   prompt?: string;
   [key: string]: unknown;
 }
@@ -59,7 +59,7 @@ export interface T3ClientOptions {
   ) => Promise<{ stdout: string }>;
   readLeaseImpl?: (
     projectPath: string,
-    everyMinutes?: number,
+    everyMinutes: number,
     nowMs?: number
   ) => { live: boolean; runId: string | null; startedAt: string | null };
   timeoutMs?: number;
@@ -270,8 +270,6 @@ export interface SetupArgs {
   help?: boolean;
   installService?: boolean;
   json?: boolean;
-  'no-service'?: boolean;
-  'no-restart'?: boolean;
   project?: string;
   id?: string;
   name?: string;
@@ -279,25 +277,19 @@ export interface SetupArgs {
   thread?: string;
   logo?: string;
   every?: string;
-  host?: string;
   port?: string;
   't3-bin'?: string;
   'app-url'?: string;
   'owner-name'?: string;
-  'origin-secret'?: string;
-  'origin-secret-file'?: string;
   'allowed-emails'?: string;
   'admin-emails'?: string;
   'scan-dirs'?: string;
   'email-to'?: string;
   'email-from'?: string;
-  'resend-api-key'?: string;
-  'resend-api-key-file'?: string;
   'resend-key-file'?: string;
   'smtp-host'?: string;
   'smtp-port'?: string;
   'smtp-user'?: string;
-  'smtp-pass'?: string;
   'smtp-pass-file'?: string;
 }
 
