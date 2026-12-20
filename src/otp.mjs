@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import { createRateLimiter } from './auth.mjs';
 
+/** @param {string} salt @param {string} code */
 function hashCode(salt, code) {
   return crypto.createHash('sha256').update(`${salt}:${code}`, 'utf8').digest();
 }
@@ -39,6 +40,7 @@ export function createOtpManager({
   }
 
   return {
+    /** @param {string} email */
     isAllowedEmail(email) {
       return allowedSet.has(
         String(email || '')
@@ -47,6 +49,7 @@ export function createOtpManager({
       );
     },
 
+    /** @param {string} rawEmail @param {string} [clientKey] */
     async requestCode(rawEmail, clientKey = 'unknown') {
       pruneExpired();
       const email = String(rawEmail || '')
@@ -110,6 +113,7 @@ export function createOtpManager({
       return { ok: true, sent: true };
     },
 
+    /** @param {string} rawEmail @param {string} rawCode */
     verifyCode(rawEmail, rawCode) {
       pruneExpired();
       const email = String(rawEmail || '')

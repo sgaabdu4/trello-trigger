@@ -45,7 +45,7 @@ export interface TargetEntry {
   trelloUrl: string;
   projectPath: string;
   threadId: string;
-  everyMinutes?: number;
+  everyMinutes: number;
   prompt?: string;
   [key: string]: unknown;
 }
@@ -59,7 +59,7 @@ export interface T3ClientOptions {
   ) => Promise<{ stdout: string }>;
   readLeaseImpl?: (
     projectPath: string,
-    everyMinutes?: number,
+    everyMinutes: number,
     nowMs?: number
   ) => { live: boolean; runId: string | null; startedAt: string | null };
   timeoutMs?: number;
@@ -136,7 +136,7 @@ export type CfAccessVerifier = ReturnType<typeof createCfAccessVerifier>;
 export type RateLimiter = ReturnType<typeof createRateLimiter>;
 
 export interface AppConfig {
-  targetsFile?: string;
+  targetsFile: string;
   scanDirs?: string[];
   appUrl?: string;
   ownerName?: string;
@@ -234,4 +234,69 @@ export interface OriginCall {
   authEmail: string | null;
   contentType: string | null;
   body: unknown;
+}
+
+export interface WorkerEnv {
+  ORIGIN_SHARED_SECRET?: string;
+  SESSION_SECRET?: string;
+  VPC_ORIGIN?: {
+    fetch: (url: string, init?: RequestInit) => Promise<Response>;
+  };
+}
+
+export interface ThreadSummary {
+  threadId?: string;
+  title?: string;
+  status?: string;
+  archived?: boolean;
+  parentThreadId?: string | null;
+  activeRunId?: string | null;
+  latestRunId?: string | null;
+  updatedAt?: string | null;
+  pendingBackgroundTasks?: unknown[];
+  pullRequests?: Array<{ watching?: boolean }>;
+  blockedOnThreadWait?: boolean;
+  waitingForInput?: boolean;
+  pendingRequestCount?: number;
+}
+
+export interface CoordinatorLease {
+  live: boolean;
+  runId: string | null;
+  startedAt: string | null;
+}
+
+export interface SetupArgs {
+  help?: boolean;
+  installService?: boolean;
+  json?: boolean;
+  project?: string;
+  id?: string;
+  name?: string;
+  board?: string;
+  thread?: string;
+  logo?: string;
+  every?: string;
+  port?: string;
+  't3-bin'?: string;
+  'app-url'?: string;
+  'owner-name'?: string;
+  'allowed-emails'?: string;
+  'admin-emails'?: string;
+  'scan-dirs'?: string;
+  'email-to'?: string;
+  'email-from'?: string;
+  'resend-key-file'?: string;
+  'smtp-host'?: string;
+  'smtp-port'?: string;
+  'smtp-user'?: string;
+  'smtp-pass-file'?: string;
+}
+
+export interface RunSetupOptions {
+  args: SetupArgs;
+  rootDir?: string;
+  platform?: NodeJS.Platform;
+  t3ClientFactory?: (t3Bin: string) => Pick<T3Client, 'listProjectThreads'>;
+  runServiceScript?: (scriptPath: string) => void;
 }

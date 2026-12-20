@@ -21,7 +21,9 @@ export const DEFAULT_MANUAL_PROMPT = [
   'Owner override for this run: do NOT enable, create, or reschedule the recurring timer — keep the timer disabled (enabled: false).',
 ].join(' ');
 
+/** @param {string} content @returns {Record<string, string>} */
 export function parseDotEnv(content) {
+  /** @type {Record<string, string>} */
   const result = {};
   for (const rawLine of content.split(/\r?\n/)) {
     const line = rawLine.trim();
@@ -41,11 +43,13 @@ export function parseDotEnv(content) {
   return result;
 }
 
+/** @param {string} filePath @returns {Record<string, string>} */
 function loadEnvFile(filePath) {
   if (!fs.existsSync(filePath)) return {};
   return parseDotEnv(fs.readFileSync(filePath, 'utf8'));
 }
 
+/** @param {string | undefined} [explicitBin] */
 export function resolveT3Bin(explicitBin) {
   if (explicitBin) return explicitBin;
   const candidates = [
@@ -61,22 +65,26 @@ export function resolveT3Bin(explicitBin) {
   return 't3';
 }
 
+/** @param {unknown} value @param {number} fallback */
 function parsePositiveInt(value, fallback) {
   const n = Number.parseInt(String(value ?? ''), 10);
   return Number.isFinite(n) && n > 0 ? n : fallback;
 }
 
+/** @param {unknown} value @param {number} fallback */
 function parseNonNegativeInt(value, fallback) {
   const n = Number.parseInt(String(value ?? ''), 10);
   return Number.isFinite(n) && n >= 0 ? n : fallback;
 }
 
+/** @param {unknown} value @param {boolean} [fallback] */
 function parseBool(value, fallback = false) {
   if (value === undefined || value === '') return fallback;
   const normalized = String(value).trim().toLowerCase();
   return normalized === 'true' || normalized === '1' || normalized === 'yes';
 }
 
+/** @param {unknown} value */
 function parseList(value) {
   return String(value || '')
     .split(',')
@@ -84,6 +92,7 @@ function parseList(value) {
     .filter(Boolean);
 }
 
+/** @param {string} dirPath */
 function expandHome(dirPath) {
   if (dirPath === '~') return os.homedir();
   if (dirPath.startsWith('~/')) {
@@ -92,6 +101,7 @@ function expandHome(dirPath) {
   return dirPath;
 }
 
+/** @param {Array<Record<string, unknown>>} rawTargets @param {{ allowEmpty?: boolean }} [options] */
 export function validateTargets(rawTargets, { allowEmpty = true } = {}) {
   if (!Array.isArray(rawTargets)) {
     throw new Error('targets.json must contain a JSON array.');
@@ -159,6 +169,7 @@ export function validateTargets(rawTargets, { allowEmpty = true } = {}) {
   });
 }
 
+/** @param {string} targetsFile @param {{ allowEmpty?: boolean }} [options] */
 export function loadTargetsFile(targetsFile, { allowEmpty = true } = {}) {
   if (!fs.existsSync(targetsFile)) {
     throw new Error(
@@ -169,7 +180,9 @@ export function loadTargetsFile(targetsFile, { allowEmpty = true } = {}) {
   return validateTargets(rawTargets, { allowEmpty });
 }
 
+/** @param {string | undefined} rawScanDirs @param {Array<{ projectPath?: string }>} targets */
 function resolveScanDirs(rawScanDirs, targets) {
+  /** @type {Set<string>} */
   const dirs = new Set();
   for (const dir of parseList(rawScanDirs)) {
     dirs.add(path.resolve(expandHome(dir)));
@@ -188,11 +201,13 @@ function resolveScanDirs(rawScanDirs, targets) {
   return Array.from(dirs);
 }
 
+/** @param {{ rootDir?: string, env?: Record<string, string | undefined> }} [options] */
 export function loadConfig({
   rootDir = process.cwd(),
   env = process.env,
 } = {}) {
   const dotEnv = loadEnvFile(path.join(rootDir, '.env'));
+  /** @type {Record<string, string | undefined>} */
   const merged = { ...dotEnv, ...env };
 
   const targetsFile = path.resolve(

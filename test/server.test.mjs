@@ -217,6 +217,7 @@ test('HTTP server enforces CSRF, CF Access, rejects unknown targets, and hides i
   };
 
   const config = {
+    targetsFile: '/tmp/test-targets.json',
     requireCfAccess: true,
     cfAccessTeamDomain: '',
     cfAccessAud: '',
