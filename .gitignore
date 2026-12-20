@@ -1,0 +1,11 @@
+.env
+.env.*
+!.env.example
+targets.json
+public/logos/*
+!public/logos/.gitkeep
+worker/wrangler.jsonc
+.wrangler/
+*.log
+.DS_Store
+node_modules/

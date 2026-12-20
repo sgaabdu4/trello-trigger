@@ -1,0 +1,16 @@
+{
+  "name": "trello-trigger",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "description": "Zero-dependency, locked-down PWA for triggering on-demand T3 Code Trello coordinator runs with live progress, Email OTP sign-in, and finish notifications.",
+  "scripts": {
+    "start": "node src/index.mjs",
+    "register": "node scripts/register-target.mjs",
+    "test": "node --test test/*.test.mjs"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}

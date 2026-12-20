@@ -1,0 +1,20 @@
+[
+  {
+    "id": "project-alpha",
+    "name": "Project Alpha",
+    "description": "Check the Project Alpha Trello board for new cards, replies, and updates.",
+    "trelloUrl": "https://trello.com/b/EXAMPLE1",
+    "projectPath": "/path/to/project-alpha",
+    "threadId": "YOUR_T3_THREAD_ID_1",
+    "everyMinutes": 58
+  },
+  {
+    "id": "project-beta",
+    "name": "Project Beta",
+    "description": "Check the Project Beta Trello board for new cards, replies, and updates.",
+    "trelloUrl": "https://trello.com/b/EXAMPLE2",
+    "projectPath": "/path/to/project-beta",
+    "threadId": "YOUR_T3_THREAD_ID_2",
+    "everyMinutes": 58
+  }
+]

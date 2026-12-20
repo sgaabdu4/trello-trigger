@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, viewport-fit=cover"
+    />
+    <meta name="theme-color" content="#F8F7F4" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <meta name="apple-mobile-web-app-title" content="Board Check" />
+    <title>Board Check</title>
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+    <link rel="apple-touch-icon" href="/icon-192.png" />
+    <link rel="stylesheet" href="/styles.css?v=9" />
+  </head>
+  <body>
+    <div class="page">
+      <header class="topbar animate-in delay-0">
+        <div class="brand">
+          <div class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none">
+              <rect x="3" y="3" width="7.5" height="14" rx="2" fill="currentColor" />
+              <rect x="13.5" y="3" width="7.5" height="9.5" rx="2" fill="currentColor" />
+              <circle cx="17.25" cy="17.25" r="3.25" fill="#15803D" />
+            </svg>
+          </div>
+          <h1>Board Check</h1>
+        </div>
+
+        <button id="install-btn" class="install-link hidden" type="button">
+          Install app
+        </button>
+      </header>
+
+      <main>
+        <section id="cards-grid" class="cards-grid" aria-label="Projects"></section>
+
+        <footer class="quiet-footer animate-in delay-3" aria-label="Status">
+          <span class="conn-inline" id="connection-pill" data-state="connecting">
+            <span class="conn-dot" aria-hidden="true"></span>
+            <span id="connection-label">Live</span>
+          </span>
+          <span class="sep" aria-hidden="true">·</span>
+          <span id="email-status-text">Email alerts</span>
+          <span id="test-email-sep" class="sep hidden" aria-hidden="true">·</span>
+          <button id="test-email-btn" class="foot-btn hidden" type="button">
+            Test email
+          </button>
+          <span id="browser-notify-sep" class="sep hidden" aria-hidden="true">·</span>
+          <button id="browser-notify-btn" class="foot-btn hidden" type="button">
+            Browser alert
+          </button>
+          <span id="manage-sep" class="sep hidden" aria-hidden="true">·</span>
+          <button id="manage-btn" class="foot-btn hidden" type="button">
+            Manage
+          </button>
+          <span id="sign-out-sep" class="sep hidden" aria-hidden="true">·</span>
+          <button id="sign-out-btn" class="foot-btn hidden" type="button">
+            Sign out
+          </button>
+        </footer>
+      </main>
+    </div>
+
+    <div
+      id="manage-backdrop"
+      class="sheet-backdrop hidden"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="manage-title"
+    >
+      <div class="sheet">
+        <div class="sheet-header">
+          <h2 id="manage-title">Boards</h2>
+          <div class="sheet-actions">
+            <button id="manage-refresh-btn" class="sheet-btn" type="button">
+              Refresh
+            </button>
+            <button id="manage-close-btn" class="sheet-btn" type="button">
+              Done
+            </button>
+          </div>
+        </div>
+        <div id="manage-list" class="manage-list"></div>
+      </div>
+    </div>
+
+    <div
+      id="toast-stack"
+      class="toast-stack"
+      role="status"
+      aria-live="polite"
+    ></div>
+
+    <script id="boot-state" type="application/json">__BOOT_STATE__</script>
+    <script type="module" src="/app.js?v=9"></script>
+  </body>
+</html>
