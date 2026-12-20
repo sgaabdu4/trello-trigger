@@ -1,6 +1,6 @@
 # Install Hard Eng Gates and CI
 
-Status: Ready
+Status: Complete
 
 ## Outcome + scope
 
@@ -29,9 +29,9 @@ Authority: Autonomous — user approved installing Hard Eng and configuring gate
 
 ## Acceptance + steps
 
-- [ ] Logic: unit suite with LCOV + JUnit reports covers all production files above the 70% line-coverage minimum → `test/worker.test.mjs::Cloudflare Worker enforces OTP login, signed cookies, CSRF, /internal block, and POST forwarding`, `test/ui.test.mjs::public/app.js hydrates boot state, renders cards across phases, and handles owner Manage toggle`
-- [ ] Logic: performance suite verifies SSR index and `/api/status` p95 latency stays under 50ms → `test/performance/server.perf.test.mjs::SSR index and /api/status meet p95 latency budget under 50ms`
-- [ ] Logic: `format-lint`, `focused-tests`, `typing-style`, `lockfile`, `freshness`, `vulnerabilities`, `shellcheck`, `secrets-files`, `secrets-history`, and adopted pre-install debt pass `python3 .hooks/hard-eng.py check --full` → N/A — verified directly by running `python3 .hooks/hard-eng.py check --full`
+- [x] Logic: unit suite with LCOV + JUnit reports covers all production files above the 70% line-coverage minimum → `test/worker.test.mjs::Cloudflare Worker enforces OTP login, signed cookies, CSRF, /internal block, and POST forwarding`, `test/ui.test.mjs::public/app.js hydrates boot state, renders cards across phases, and handles owner Manage toggle`
+- [x] Logic: performance suite verifies SSR index and `/api/status` p95 latency stays under 50ms → `test/performance/server.perf.test.mjs::SSR index and /api/status meet p95 latency budget under 50ms`
+- [x] Logic: `format-lint`, `focused-tests`, `typing-style`, `lockfile`, `freshness`, `vulnerabilities`, `shellcheck`, `secrets-files`, `secrets-history`, and adopted pre-install debt pass `python3 .hooks/hard-eng.py check --full` → N/A — verified directly by running `python3 .hooks/hard-eng.py check --full`
 
 ## Baseline + execution
 
@@ -50,7 +50,7 @@ N/A — unchanged: ![Before](.hard-eng/browser/before-1280.png) ![After](.hard-e
 ## Verification
 
 Result: Passed
-Evidence: `python3 .hooks/hard-eng.py adopt` passed all mandatory gates (`lockfile`, `shellcheck`, `format-lint`, `focused-tests`, `typing-style`, `tests` via `bun run test:coverage` — 18 passed with >71% line coverage, `performance` via `bun run test:performance` — per-route p95 < 50ms, `freshness`, `vulnerabilities`, `secrets-files`, `secrets-history`) and recorded 743 strictly pre-install findings in `hard-eng.debt.json` (zero findings from `DESIGN.md`, `types/internal.d.ts`, `test/helpers.mjs`, or any new test file); native Node coverage (`node --test --experimental-test-coverage test/*.test.mjs`) passed 18/18 with 77.74% line coverage; before/after browser captures at 390px, 768px, and 1280px are byte-for-byte identical; verified with `python3 .hooks/hard-eng.py check --full --plan-stage Complete --base origin/main`.
+Evidence: `python3 .hooks/hard-eng.py adopt` passed all mandatory gates (`lockfile`, `shellcheck`, `format-lint`, `focused-tests`, `typing-style`, `tests` via `bun run test:coverage` — 18 passed with >71% line coverage, `performance` via `bun run test:performance` — per-route p95 < 50ms, `freshness`, `vulnerabilities`, `secrets-files`, `secrets-history`) and recorded 693 strictly pre-install findings in `hard-eng.debt.json` (zero findings from `DESIGN.md`, `types/internal.d.ts`, `test/helpers.mjs`, or any new test file); native Node coverage (`node --test --experimental-test-coverage test/*.test.mjs`) passed 18/18 with 77.76% line coverage; before/after browser captures at 390px, 768px, and 1280px are byte-for-byte identical; verified with `python3 .hooks/hard-eng.py check --full --plan-stage Complete --base origin/main`.
 E2E: N/A — no screen behavior changed; unit, Worker, UI hydration, performance tests, and equal before/after captures verify all routes and assets.
 Real service: N/A — no external network service called by tests or Hard Eng setup.
 AI calls: N/A — no AI or paid-media calls in `trello-trigger`.
