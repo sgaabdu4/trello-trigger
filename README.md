@@ -66,49 +66,24 @@ flowchart LR
 - A **Cloudflare** account (free tier works: Workers + Zero Trust Tunnel + VPC Service)
 - A **Resend** API key (free tier: 3,000 emails/month) **or** an SMTP account (e.g. Gmail App Password)
 
-### 1. Clone and Configure Locally
+### 1. Clone and Configure Locally (1-Command Setup)
 
 ```bash
 git clone https://github.com/sgaabdu4/trello-trigger.git
 cd trello-trigger
 
-cp .env.example .env
-cp targets.example.json targets.json
-chmod 600 .env targets.json
+# Writes 0600 .env (auto-generating ORIGIN_SHARED_SECRET), registers your first board,
+# copies its logo, installs the systemd/launchd service, and writes trigger.json:
+npm run setup -- \
+  --project ~/Workspaces/my-project \
+  --owner-name YourName \
+  --admin-emails you@example.com \
+  --allowed-emails you@example.com,colleague@example.com \
+  --email-from "Board Check <notifications@yourdomain.com>" \
+  --resend-key-file /path/to/resend-api-key.txt
 ```
 
-Generate a strong origin shared secret and configure `.env`:
-
-```bash
-openssl rand -hex 32
-```
-
-Edit `.env` with your values:
-
-```dotenv
-HOST=127.0.0.1
-PORT=4321
-OWNER_NAME=YourName
-
-REQUIRE_ORIGIN_TOKEN=true
-ORIGIN_SHARED_SECRET=<paste-64-char-hex-secret>
-
-ALLOWED_EMAILS=you@example.com,colleague@example.com
-ADMIN_EMAILS=you@example.com
-SCAN_DIRS=~/Workspaces
-
-EMAIL_TO=colleague@example.com
-EMAIL_FROM="Board Check <notifications@yourdomain.com>"
-RESEND_API_KEY=re_...
-```
-
-> **Note:** `targets.json`, `.env`, `worker/wrangler.jsonc`, and `public/logos/*` are all gitignored so your local board IDs, secrets, and client logos never enter git.
-
-Register your first board automatically from a project repo (or edit `targets.json` by hand):
-
-```bash
-npm run register -- --project ~/Workspaces/my-project
-```
+> **Tip:** Prefer editing files by hand? Copy `.env.example` → `.env` and `targets.example.json` → `targets.json` (`chmod 600 .env targets.json`), generate a secret with `openssl rand -hex 32`, and run `npm run register -- --project ~/Workspaces/my-project`. `targets.json`, `.env`, `worker/wrangler.jsonc`, and `public/logos/*` are all gitignored so your local board IDs, secrets, and client logos never enter git.
 
 Run the test suite to verify everything locally:
 
@@ -313,6 +288,7 @@ trello-trigger/
 │   ├── icon.svg / icon-192.png / icon-512.png
 │   └── logos/              # Gitignored project logos copied locally
 ├── scripts/
+│   ├── setup.mjs           # 1-command non-interactive setup (0600 .env, board register, service)
 │   ├── register-target.mjs # 1-command CLI to add/remove boards + SIGHUP hot-reload
 │   ├── install-systemd.sh  # Linux user service installer + trigger.json writer
 │   └── install-launchd.sh  # macOS LaunchAgent installer + trigger.json writer
@@ -320,6 +296,7 @@ trello-trigger/
     ├── discover.test.mjs   # Repo scanning, logo safety, 0600 atomic targets.json
     ├── otp.test.mjs        # Single-use OTP, expiry, anti-enumeration
     ├── server.test.mjs     # Strict CSP/zero-gradient checks, JWT, CSRF, admin RBAC, busy guard
+    ├── setup.test.mjs      # 1-command setup, secret-file handling, idempotent ORIGIN secret
     └── state.test.mjs      # Multi-turn runs, lease TTL, debounce, cooldown, Resend notifications
 ```
 
