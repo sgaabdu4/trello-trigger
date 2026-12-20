@@ -108,7 +108,9 @@ export function copyProjectLogo({ logoSourcePath, targetId, publicDir }) {
 export function pickCoordinatorThread(threads) {
   if (!Array.isArray(threads)) return null;
   const active = threads.filter((t) => t && !t.archived && !t.parentThreadId);
-  const byTitle = active.find((t) => /coordinator/i.test(String(t.title || '')));
+  const byTitle = active.find((t) =>
+    /coordinator/i.test(String(t.title || ''))
+  );
   return byTitle || active[0] || null;
 }
 
@@ -120,11 +122,16 @@ export function readTrelloConfig(projectPath) {
     const board = String(data?.board || '').trim();
     if (!board) return null;
     const parsed = new URL(board);
-    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
-    const everyMinutes = Number.parseInt(String(data?.timing?.everyMinutes ?? 58), 10);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:')
+      return null;
+    const everyMinutes = Number.parseInt(
+      String(data?.timing?.everyMinutes ?? 58),
+      10
+    );
     return {
       trelloUrl: parsed.toString(),
-      everyMinutes: Number.isFinite(everyMinutes) && everyMinutes > 0 ? everyMinutes : 58,
+      everyMinutes:
+        Number.isFinite(everyMinutes) && everyMinutes > 0 ? everyMinutes : 58,
     };
   } catch {
     return null;
@@ -162,6 +169,7 @@ function collectTrelloRepos(scanDirs, maxDepth = 2) {
   return Array.from(found).sort();
 }
 
+/** @param {import('../types/internal.d.ts').DiscoverBoardsOptions} [options] */
 export async function discoverBoards({
   scanDirs = [],
   t3Client,
@@ -230,7 +238,8 @@ export function saveTargetsFile(targetsFile, targets) {
       id: t.id,
       name: t.name,
       ...(t.logoUrl ? { logoUrl: t.logoUrl } : {}),
-      description: t.description || `Check the ${t.name} Trello board for updates.`,
+      description:
+        t.description || `Check the ${t.name} Trello board for updates.`,
       trelloUrl: t.trelloUrl,
       projectPath: t.projectPath,
       threadId: t.threadId,

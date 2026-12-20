@@ -1,48 +1,3 @@
-:root {
-  --bg: #f8f7f4;
-  --surface: #ffffff;
-  --subtle: #f3f2ee;
-  --track: #e6e3db;
-  --border: #e7e5de;
-  --border-strong: #d5d2c8;
-
-  --ink: #141413;
-  --ink-secondary: #62605b;
-  --ink-muted: #96938b;
-
-  --checking-fg: #1d4ed8;
-  --checking-bg: #eef3ff;
-  --checking-ring: #d6e2ff;
-  --checking-border: #c5d6fc;
-
-  --working-fg: #b45309;
-  --working-bg: #fef7e6;
-  --working-ring: #fde6b1;
-  --working-border: #f7da95;
-
-  --waiting-fg: #6d28d9;
-  --waiting-bg: #f4f0ff;
-  --waiting-border: #dcd0fe;
-
-  --done-fg: #15803d;
-  --done-bg: #edfbf2;
-  --done-border: #b6ebc8;
-
-  --error-fg: #b91c1c;
-  --error-bg: #fef2f2;
-  --error-border: #f8c8c8;
-
-  --radius-lg: 20px;
-  --radius-md: 12px;
-  --ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
-  --ease-bounce: cubic-bezier(0.34, 1.56, 0.64, 1);
-  --shadow-card: 0 1px 2px rgba(20, 20, 19, 0.03),
-    0 12px 30px -20px rgba(20, 20, 19, 0.09);
-  --shadow-card-hover: 0 2px 6px rgba(20, 20, 19, 0.04),
-    0 18px 36px -22px rgba(20, 20, 19, 0.14);
-  --shadow-toast: 0 12px 32px -12px rgba(20, 20, 19, 0.16);
-}
-
 *,
 *::before,
 *::after {
@@ -59,15 +14,12 @@ body {
   min-height: 100dvh;
   background-color: var(--bg);
   color: var(--ink);
-  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text",
-    "Inter", "Segoe UI", Roboto, sans-serif;
+  font-family:
+    -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Inter",
+    "Segoe UI", Roboto, sans-serif;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   -webkit-tap-highlight-color: transparent;
-}
-
-.hidden {
-  display: none !important;
 }
 
 .page {
@@ -84,10 +36,18 @@ body {
   animation: springIn 520ms var(--ease-spring) forwards;
 }
 
-.delay-0 { animation-delay: 0ms; }
-.delay-1 { animation-delay: 65ms; }
-.delay-2 { animation-delay: 130ms; }
-.delay-3 { animation-delay: 195ms; }
+.delay-0 {
+  animation-delay: 0ms;
+}
+.delay-1 {
+  animation-delay: 65ms;
+}
+.delay-2 {
+  animation-delay: 130ms;
+}
+.delay-3 {
+  animation-delay: 195ms;
+}
 
 @keyframes springIn {
   to {
@@ -141,7 +101,9 @@ body {
   font-size: 12.5px;
   font-weight: 560;
   cursor: pointer;
-  transition: background-color 160ms ease, border-color 160ms ease,
+  transition:
+    background-color 160ms ease,
+    border-color 160ms ease,
     transform 180ms var(--ease-bounce);
 }
 
@@ -169,8 +131,10 @@ body {
   border-radius: var(--radius-lg);
   padding: 20px;
   box-shadow: var(--shadow-card);
-  transition: border-color 280ms var(--ease-spring),
-    box-shadow 280ms var(--ease-spring), transform 240ms var(--ease-spring);
+  transition:
+    border-color 280ms var(--ease-spring),
+    box-shadow 280ms var(--ease-spring),
+    transform 240ms var(--ease-spring);
 }
 
 .card:hover {
@@ -291,7 +255,9 @@ body {
   font-weight: 600;
   background-color: var(--subtle);
   color: var(--ink-secondary);
-  transition: background-color 240ms ease, color 240ms ease;
+  transition:
+    background-color 240ms ease,
+    color 240ms ease;
 }
 
 .status-pill[data-tone="checking"] {
@@ -404,8 +370,12 @@ body {
   font-variant-numeric: tabular-nums;
   position: relative;
   z-index: 2;
-  transition: background-color 260ms ease, border-color 260ms ease,
-    color 260ms ease, box-shadow 260ms ease, transform 280ms var(--ease-bounce);
+  transition:
+    background-color 260ms ease,
+    border-color 260ms ease,
+    color 260ms ease,
+    box-shadow 260ms ease,
+    transform 280ms var(--ease-bounce);
 }
 
 .flow-node[data-state="active"] {
@@ -472,7 +442,9 @@ body {
   width: 0%;
   border-radius: 999px;
   background-color: var(--done-fg);
-  transition: width 440ms var(--ease-spring), background-color 240ms ease;
+  transition:
+    width 440ms var(--ease-spring),
+    background-color 240ms ease;
 }
 
 .flow-segment[data-state="done"] .flow-segment-fill {
@@ -486,7 +458,9 @@ body {
   animation: segmentGlide 1.45s ease-in-out infinite;
 }
 
-.flow-steps[data-tone="working"] .flow-segment[data-state="active"] .flow-segment-fill {
+.flow-steps[data-tone="working"]
+  .flow-segment[data-state="active"]
+  .flow-segment-fill {
   background-color: var(--working-fg);
 }
 
@@ -568,8 +542,20 @@ body {
   justify-content: center;
   gap: 8px;
   cursor: pointer;
-  transition: transform 200ms var(--ease-bounce), background-color 170ms ease,
-    border-color 170ms ease, box-shadow 200ms ease;
+  transition:
+    transform 200ms var(--ease-bounce),
+    background-color 170ms ease,
+    border-color 170ms ease,
+    box-shadow 200ms ease;
+}
+
+.primary-btn:disabled {
+  cursor: not-allowed;
+  background-color: var(--subtle);
+  border-color: var(--border);
+  color: var(--ink-muted);
+  box-shadow: none;
+  transform: none;
 }
 
 .primary-btn:hover:not(:disabled) {
@@ -580,15 +566,6 @@ body {
 
 .primary-btn:active:not(:disabled) {
   transform: translateY(0) scale(0.975);
-}
-
-.primary-btn:disabled {
-  cursor: not-allowed;
-  background-color: var(--subtle);
-  border-color: var(--border);
-  color: var(--ink-muted);
-  box-shadow: none;
-  transform: none;
 }
 
 .primary-btn[data-tone="done"] {
@@ -625,12 +602,20 @@ body {
   gap: 6px;
   white-space: nowrap;
   cursor: pointer;
-  transition: transform 200ms var(--ease-bounce), background-color 170ms ease,
+  transition:
+    transform 200ms var(--ease-bounce),
+    background-color 170ms ease,
     border-color 170ms ease;
 }
 
 .secondary-btn.full {
   flex: 1;
+}
+
+.secondary-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+  transform: none;
 }
 
 .secondary-btn:hover:not(:disabled) {
@@ -641,12 +626,6 @@ body {
 
 .secondary-btn:active:not(:disabled) {
   transform: scale(0.975);
-}
-
-.secondary-btn:disabled {
-  opacity: 0.55;
-  cursor: not-allowed;
-  transform: none;
 }
 
 .ext-icon {
@@ -716,13 +695,13 @@ body {
   text-underline-offset: 2px;
 }
 
-.foot-btn:hover:not(:disabled) {
-  color: var(--ink);
-}
-
 .foot-btn:disabled {
   opacity: 0.5;
   cursor: not-allowed;
+}
+
+.foot-btn:hover:not(:disabled) {
+  color: var(--ink);
 }
 
 /* Toasts */
@@ -882,17 +861,19 @@ body {
   font-size: 12.5px;
   font-weight: 560;
   cursor: pointer;
-  transition: background-color 140ms ease, border-color 140ms ease;
-}
-
-.sheet-btn:hover:not(:disabled) {
-  background-color: var(--subtle);
-  border-color: var(--ink);
+  transition:
+    background-color 140ms ease,
+    border-color 140ms ease;
 }
 
 .sheet-btn:disabled {
   opacity: 0.5;
   cursor: not-allowed;
+}
+
+.sheet-btn:hover:not(:disabled) {
+  background-color: var(--subtle);
+  border-color: var(--ink);
 }
 
 .manage-list {
@@ -959,7 +940,15 @@ body {
   font-weight: 600;
   cursor: pointer;
   flex-shrink: 0;
-  transition: background-color 160ms ease, border-color 160ms ease, color 160ms ease;
+  transition:
+    background-color 160ms ease,
+    border-color 160ms ease,
+    color 160ms ease;
+}
+
+.toggle-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 
 .toggle-btn:hover:not(:disabled) {
@@ -978,9 +967,8 @@ body {
   border-color: #166534;
 }
 
-.toggle-btn:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
+.hidden {
+  display: none;
 }
 
 @media (max-width: 480px) {
@@ -1002,9 +990,37 @@ body {
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
-  *::after {
-    animation-duration: 1ms !important;
-    animation-iteration-count: 1 !important;
-    transition-duration: 1ms !important;
+  *::after,
+  .animate-in,
+  .install-link,
+  .card,
+  .timer-colon,
+  .status-pill,
+  .status-pill[data-tone="checking"] .status-dot,
+  .status-pill[data-tone="working"] .status-dot,
+  .orbital-spinner,
+  .orbital-spinner circle.arc,
+  .flow-steps,
+  .flow-node,
+  .flow-node[data-state="active"],
+  .flow-steps[data-tone="working"] .flow-node[data-state="active"],
+  .flow-segment-fill,
+  .flow-segment[data-state="active"] .flow-segment-fill,
+  .flow-label,
+  .check-path,
+  .primary-btn,
+  .play-icon,
+  .secondary-btn,
+  .ext-icon,
+  .conn-inline[data-state="reconnecting"] .conn-dot,
+  .toast,
+  .toast.leaving,
+  .sheet-backdrop,
+  .sheet,
+  .sheet-btn,
+  .toggle-btn {
+    animation-duration: 1ms;
+    animation-iteration-count: 1;
+    transition-duration: 1ms;
   }
 }

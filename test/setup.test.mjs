@@ -3,8 +3,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { parseDotEnv } from '../src/config.mjs';
 import { parseSetupArgs, runSetup } from '../scripts/setup.mjs';
+import { parseDotEnv } from '../src/config.mjs';
 
 test('setup.mjs writes 0600 .env from secret files, registers board, copies logo, and never leaks secrets', async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'trello-setup-'));
@@ -15,10 +15,16 @@ test('setup.mjs writes 0600 .env from secret files, registers board, copies logo
   fs.mkdirSync(path.join(appDir, 'scripts'), { recursive: true });
   fs.mkdirSync(path.join(appDir, 'public'), { recursive: true });
   fs.mkdirSync(path.join(repoDir, 'public'), { recursive: true });
-  fs.writeFileSync(path.join(appDir, 'scripts', 'install-systemd.sh'), '#!/usr/bin/env bash\n');
+  fs.writeFileSync(
+    path.join(appDir, 'scripts', 'install-systemd.sh'),
+    '#!/usr/bin/env bash\n'
+  );
   fs.writeFileSync(
     path.join(repoDir, 'trello.json'),
-    JSON.stringify({ board: 'https://trello.com/b/EXAMPLE1', timing: { everyMinutes: 45 } })
+    JSON.stringify({
+      board: 'https://trello.com/b/EXAMPLE1',
+      timing: { everyMinutes: 45 },
+    })
   );
   fs.writeFileSync(
     path.join(repoDir, 'public', 'logo.svg'),
@@ -78,7 +84,10 @@ test('setup.mjs writes 0600 .env from secret files, registers board, copies logo
     assert.equal(envData.RESEND_API_KEY, 're_super_secret_key_12345');
     assert.equal(envData.OWNER_NAME, 'Alex');
     assert.equal(envData.ADMIN_EMAILS, 'owner@example.com');
-    assert.equal(envData.ALLOWED_EMAILS, 'owner@example.com,colleague@example.com');
+    assert.equal(
+      envData.ALLOWED_EMAILS,
+      'owner@example.com,colleague@example.com'
+    );
 
     // Re-running setup preserves existing ORIGIN_SHARED_SECRET
     const second = await runSetup({

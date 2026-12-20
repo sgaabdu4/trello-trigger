@@ -5,11 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import {
-  loadTargetsFile,
-  parseDotEnv,
-  resolveT3Bin,
-} from '../src/config.mjs';
+import { loadTargetsFile, parseDotEnv, resolveT3Bin } from '../src/config.mjs';
 import {
   copyProjectLogo,
   findProjectLogo,
@@ -61,7 +57,9 @@ function readSecretFile(filePath, label) {
 }
 
 function formatEnvValue(value) {
-  const str = String(value ?? '').replace(/[\r\n]+/g, ' ').trim();
+  const str = String(value ?? '')
+    .replace(/[\r\n]+/g, ' ')
+    .trim();
   if (!str) return '';
   if (/[\s#"'$]/.test(str)) {
     return JSON.stringify(str);
@@ -198,7 +196,10 @@ export async function runSetup({
 
   writeSecretFileAtomic(envFile, serializeEnv(mergedEnv));
 
-  const targetsFile = path.resolve(rootDir, mergedEnv.TARGETS_FILE || './targets.json');
+  const targetsFile = path.resolve(
+    rootDir,
+    mergedEnv.TARGETS_FILE || './targets.json'
+  );
   const existingTargets = fs.existsSync(targetsFile)
     ? loadTargetsFile(targetsFile, { allowEmpty: true })
     : [];
@@ -256,7 +257,8 @@ export async function runSetup({
       trelloUrl,
       projectPath,
       threadId,
-      everyMinutes: Number.isFinite(everyMinutes) && everyMinutes > 0 ? everyMinutes : 58,
+      everyMinutes:
+        Number.isFinite(everyMinutes) && everyMinutes > 0 ? everyMinutes : 58,
     };
 
     const nextTargets = [...existingTargets.filter((t) => t.id !== id), entry];
@@ -285,11 +287,18 @@ export async function runSetup({
     targetsFile,
     generatedOriginSecret,
     emailConfigured: Boolean(
-      emailTo && (resendApiKey || (mergedEnv.SMTP_HOST && mergedEnv.SMTP_USER && smtpPass))
+      emailTo &&
+        (resendApiKey ||
+          (mergedEnv.SMTP_HOST && mergedEnv.SMTP_USER && smtpPass))
     ),
     registeredTarget,
     serviceInstalled,
-    triggerDescriptor: path.join(os.homedir(), '.config', 'trello-coordinator', 'trigger.json'),
+    triggerDescriptor: path.join(
+      os.homedir(),
+      '.config',
+      'trello-coordinator',
+      'trigger.json'
+    ),
   };
 }
 
@@ -344,7 +353,9 @@ if (isMain) {
           );
         }
         if (result.serviceInstalled) {
-          console.log(`Background service running; wrote ${result.triggerDescriptor}`);
+          console.log(
+            `Background service running; wrote ${result.triggerDescriptor}`
+          );
         }
       }
     })

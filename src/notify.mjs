@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import net from 'node:net';
 import tls from 'node:tls';
 
-export function formatDuration(ms) {
+function formatDuration(ms) {
   if (!Number.isFinite(ms) || ms < 0) return '';
   const totalSeconds = Math.max(1, Math.round(ms / 1000));
   const hours = Math.floor(totalSeconds / 3600);
@@ -14,7 +14,9 @@ export function formatDuration(ms) {
 }
 
 function sanitizeHeader(value) {
-  return String(value || '').replace(/[\r\n]+/g, ' ').trim();
+  return String(value || '')
+    .replace(/[\r\n]+/g, ' ')
+    .trim();
 }
 
 function escapeHtml(value) {
@@ -35,11 +37,17 @@ function maskEmail(address) {
   const parts = String(address || '').split('@');
   if (parts.length !== 2) return '***';
   const [local, domain] = parts;
-  const visible = local.length <= 2 ? local[0] || '*' : `${local.slice(0, 2)}***`;
+  const visible =
+    local.length <= 2 ? local[0] || '*' : `${local.slice(0, 2)}***`;
   return `${visible}@${domain}`;
 }
 
-export function buildEmailBodies({ title, summary, trelloUrl, actionLabel = 'Open Trello Board' }) {
+function buildEmailBodies({
+  title,
+  summary,
+  trelloUrl,
+  actionLabel = 'Open Trello Board',
+}) {
   const textLines = [
     title,
     '',
@@ -101,7 +109,9 @@ async function sendViaResend({ email, subject, text, html, fetchImpl }) {
   });
   if (!res.ok) {
     const body = await res.text().catch(() => '');
-    throw new Error(`Resend HTTP ${res.status}${body ? `: ${body.slice(0, 180)}` : ''}`);
+    throw new Error(
+      `Resend HTTP ${res.status}${body ? `: ${body.slice(0, 180)}` : ''}`
+    );
   }
 }
 
@@ -157,9 +167,7 @@ function createLineReader(socket) {
 }
 
 function dotStuff(message) {
-  return message
-    .replace(/\r?\n/g, '\r\n')
-    .replace(/^\./gm, '..');
+  return message.replace(/\r?\n/g, '\r\n').replace(/^\./gm, '..');
 }
 
 async function sendViaSmtp({ email, subject, text, html }) {
@@ -181,7 +189,9 @@ async function sendViaSmtp({ email, subject, text, html }) {
   const expect = async (expectedPrefix, label) => {
     const res = await reader.readResponse();
     if (!String(res.code).startsWith(expectedPrefix)) {
-      throw new Error(`SMTP ${label} failed (${res.code}): ${res.lines.join(' | ')}`);
+      throw new Error(
+        `SMTP ${label} failed (${res.code}): ${res.lines.join(' | ')}`
+      );
     }
     return res;
   };
@@ -212,7 +222,10 @@ async function sendViaSmtp({ email, subject, text, html }) {
       await command('EHLO trello-trigger.local', '2', 'EHLO (TLS)');
     }
 
-    const authPlain = Buffer.from(`\u0000${user}\u0000${pass}`, 'utf8').toString('base64');
+    const authPlain = Buffer.from(
+      `\u0000${user}\u0000${pass}`,
+      'utf8'
+    ).toString('base64');
     await command(`AUTH PLAIN ${authPlain}`, '2', 'AUTH PLAIN');
 
     const envelopeFrom = extractAddress(email.from);
@@ -254,6 +267,7 @@ async function sendViaSmtp({ email, subject, text, html }) {
   }
 }
 
+/** @param {import('../types/internal.d.ts').NotifierOptions} [options] */
 export function createNotifier({
   email,
   ownerName = 'the owner',
@@ -263,8 +277,14 @@ export function createNotifier({
 } = {}) {
   const enabled = Boolean(email?.enabled && email.provider && email.to?.length);
 
-  async function sendEmail({ subject, title, summary, trelloUrl, actionLabel }) {
-    if (!enabled) {
+  async function sendEmail({
+    subject,
+    title,
+    summary,
+    trelloUrl,
+    actionLabel,
+  }) {
+    if (!enabled || !email) {
       return { sent: false, reason: 'disabled' };
     }
     const { text, html } = buildEmailBodies({
@@ -303,7 +323,7 @@ export function createNotifier({
     enabled,
 
     getSetupInfo() {
-      if (!enabled) {
+      if (!enabled || !email) {
         return {
           enabled: false,
           channel: 'email',
@@ -315,7 +335,7 @@ export function createNotifier({
         enabled: true,
         channel: 'email',
         provider: email.provider,
-        recipientsMasked: email.to.map(maskEmail),
+        recipientsMasked: (email.to || []).map(maskEmail),
       };
     },
 
@@ -342,7 +362,7 @@ export function createNotifier({
     },
 
     async sendEmailTo({ to, subject, title, summary, trelloUrl, actionLabel }) {
-      if (!enabled) {
+      if (!enabled || !email) {
         return { sent: false, reason: 'disabled' };
       }
       const { text, html } = buildEmailBodies({
@@ -357,7 +377,13 @@ export function createNotifier({
       for (let attempt = 1; attempt <= 2; attempt += 1) {
         try {
           if (email.provider === 'resend') {
-            await sendViaResend({ email: recipientEmail, subject, text, html, fetchImpl });
+            await sendViaResend({
+              email: recipientEmail,
+              subject,
+              text,
+              html,
+              fetchImpl,
+            });
           } else if (email.provider === 'smtp') {
             await smtpSendImpl({ email: recipientEmail, subject, text, html });
           } else {
@@ -374,7 +400,10 @@ export function createNotifier({
       logger.error(
         `[notify] Failed to send email via ${email.provider}: ${lastError?.message || lastError}`
       );
-      return { sent: false, error: lastError?.message || 'Unknown email error' };
+      return {
+        sent: false,
+        error: lastError?.message || 'Unknown email error',
+      };
     },
 
     async sendOtp({ to, code }) {

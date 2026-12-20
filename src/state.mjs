@@ -51,6 +51,7 @@ function createInitialState(target) {
   };
 }
 
+/** @param {import('../types/internal.d.ts').CoordinatorManagerOptions} options */
 export function createCoordinatorManager({
   targets: initialTargets,
   t3Client,
@@ -83,9 +84,7 @@ export function createCoordinatorManager({
 
   function toPublicView(s) {
     const cooldownMsLeft =
-      s.cooldownUntil && s.cooldownUntil > now()
-        ? s.cooldownUntil - now()
-        : 0;
+      s.cooldownUntil && s.cooldownUntil > now() ? s.cooldownUntil - now() : 0;
     return {
       id: s.target.id,
       name: s.target.name,
@@ -101,7 +100,8 @@ export function createCoordinatorManager({
       lastCompletedAt: s.lastCompletedAt,
       lastDurationMs: s.lastDurationMs,
       lastOutcome: s.lastOutcome,
-      cooldownUntil: cooldownMsLeft > 0 ? new Date(s.cooldownUntil).toISOString() : null,
+      cooldownUntil:
+        cooldownMsLeft > 0 ? new Date(s.cooldownUntil).toISOString() : null,
       activeTaskCount: s.activeTaskCount,
       watchedPrCount: s.watchedPrCount,
       hostOnline: s.hostOnline,
@@ -282,7 +282,8 @@ export function createCoordinatorManager({
           s.lastCompletedAt = new Date(currentMs).toISOString();
           s.lastDurationMs = durationMs;
           s.lastOutcome = outcome;
-          s.cooldownUntil = shouldNotify && cooldownMs > 0 ? currentMs + cooldownMs : null;
+          s.cooldownUntil =
+            shouldNotify && cooldownMs > 0 ? currentMs + cooldownMs : null;
           s._settleCount = 0;
           s._sawRunStart = false;
           s._notifyOnFinish = false;
@@ -310,11 +311,15 @@ export function createCoordinatorManager({
       // Currently idle: detect externally started work so UI locks Start button
       if (summary.waitingForInput) {
         s.phase = 'waiting_owner';
-        s.startedAt = summary.leaseStartedAt || summary.updatedAt || new Date(currentMs).toISOString();
+        s.startedAt =
+          summary.leaseStartedAt ||
+          summary.updatedAt ||
+          new Date(currentMs).toISOString();
         s._notifyOnFinish = false;
       } else if (summary.busy) {
         s.phase = deriveBusyPhase(summary);
-        s.startedAt = summary.leaseStartedAt || new Date(currentMs).toISOString();
+        s.startedAt =
+          summary.leaseStartedAt || new Date(currentMs).toISOString();
         s._notifyOnFinish = false;
         s._settleCount = 0;
       }
@@ -402,7 +407,9 @@ export function createCoordinatorManager({
     emitUpdate('state');
     if (addedIds.length > 0 && !stopped) {
       pollAll({ onlyIds: addedIds }).catch((err) => {
-        logger.error(`[reload] Initial poll for new targets failed: ${err?.message || err}`);
+        logger.error(
+          `[reload] Initial poll for new targets failed: ${err?.message || err}`
+        );
       });
     } else {
       scheduleNextPoll();
@@ -422,6 +429,7 @@ export function createCoordinatorManager({
     }
   }
 
+  /** @param {string} id @param {{ requestedBy?: string | null }} [options] */
   async function trigger(id, { requestedBy = null } = {}) {
     const target = targetMap.get(id);
     if (!target) {
@@ -456,7 +464,9 @@ export function createCoordinatorManager({
         s.hostOnline = false;
         s.errorMessage = 'T3 Code on the host is offline or unreachable.';
         emitUpdate('state');
-        logger.error(`[trigger] Pre-check failed for ${id}: ${err?.message || err}`);
+        logger.error(
+          `[trigger] Pre-check failed for ${id}: ${err?.message || err}`
+        );
         throw new ServiceUnavailableError(
           `T3 Code on the host is currently offline. Please check with ${ownerName}.`
         );
@@ -466,7 +476,10 @@ export function createCoordinatorManager({
         s.hostOnline = true;
         s.errorMessage = null;
         s.phase = deriveBusyPhase(preCheck);
-        s.startedAt = s.startedAt || preCheck.leaseStartedAt || new Date(now()).toISOString();
+        s.startedAt =
+          s.startedAt ||
+          preCheck.leaseStartedAt ||
+          new Date(now()).toISOString();
         s.activeTaskCount = preCheck.pendingTaskCount;
         s.watchedPrCount = preCheck.watchedPrCount;
         s.leaseLive = preCheck.leaseLive;
@@ -478,7 +491,9 @@ export function createCoordinatorManager({
       try {
         await t3Client.triggerTarget(target);
       } catch (err) {
-        logger.error(`[trigger] Failed to send to ${id}: ${err?.message || err}`);
+        logger.error(
+          `[trigger] Failed to send to ${id}: ${err?.message || err}`
+        );
         throw new ServiceUnavailableError(
           `Could not start ${target.name}. Please try again or check with ${ownerName}.`
         );
