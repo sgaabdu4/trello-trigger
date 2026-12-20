@@ -9,9 +9,14 @@
     "start": "node src/index.mjs",
     "setup": "node scripts/setup.mjs",
     "register": "node scripts/register-target.mjs",
-    "test": "node --test test/*.test.mjs"
+    "test": "node --test test/*.test.mjs",
+    "test:coverage": "bun test --coverage --coverage-reporter=lcov --coverage-dir=coverage --reporter=junit --reporter-outfile=coverage/junit.xml",
+    "test:performance": "bun test --reporter=junit --reporter-outfile=coverage/performance.xml test/performance"
   },
   "engines": {
     "node": ">=20.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.12"
   }
 }

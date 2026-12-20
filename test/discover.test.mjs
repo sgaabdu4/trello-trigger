@@ -89,7 +89,10 @@ test('discoverBoards finds trello.json repos, detects logos, copies safely, and 
       publicDir,
     });
     assert.equal(logoUrl, '/logos/acme.svg');
-    assert.equal(fs.existsSync(path.join(publicDir, 'logos', 'acme.svg')), true);
+    assert.equal(
+      fs.existsSync(path.join(publicDir, 'logos', 'acme.svg')),
+      true
+    );
 
     // Reject path traversal targetId
     assert.throws(() =>

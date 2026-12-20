@@ -451,7 +451,8 @@ function renderCards({ force = false } = {}) {
     return;
   }
 
-  const alreadyRendered = cardsGrid.querySelector('.card:not(.empty-card)') !== null;
+  const alreadyRendered =
+    cardsGrid.querySelector('.card:not(.empty-card)') !== null;
   cardsGrid.innerHTML = state.targets
     .map((target, index) => buildCardHtml(target, index))
     .join('');
@@ -503,7 +504,8 @@ function updateFooterControls() {
     testEmailSep.classList.add('hidden');
   }
 
-  const askBrowser = 'Notification' in window && Notification.permission === 'default';
+  const askBrowser =
+    'Notification' in window && Notification.permission === 'default';
   browserNotifyBtn.classList.toggle('hidden', !askBrowser);
   browserNotifySep.classList.toggle('hidden', !askBrowser);
 }
@@ -534,7 +536,8 @@ function applyFullStatusPayload(data) {
 
 function renderManageList() {
   if (state.manageLoading) {
-    manageList.innerHTML = '<div class="manage-empty">Scanning host projects…</div>';
+    manageList.innerHTML =
+      '<div class="manage-empty">Scanning host projects…</div>';
     return;
   }
   if (!state.manageBoards.length) {
@@ -636,7 +639,9 @@ async function handleToggleBoard(boardId, currentlyEnabled) {
     const board = state.manageBoards.find((b) => b.id === boardId);
     if (board) board.enabled = !currentlyEnabled;
     showToast(
-      currentlyEnabled ? 'Board hidden from dashboard' : 'Board added to dashboard',
+      currentlyEnabled
+        ? 'Board hidden from dashboard'
+        : 'Board added to dashboard',
       'done'
     );
   } catch {
@@ -652,7 +657,9 @@ function hydrateBootState() {
   if (!bootEl) return false;
   try {
     const raw = bootEl.textContent?.trim();
-    if (!raw || raw === '__BOOT_STATE__') return false;
+    if (!raw || raw === '__BOOT_STATE__' || raw === '"__BOOT_STATE__"') {
+      return false;
+    }
     const data = JSON.parse(raw);
     applyFullStatusPayload(data);
     return true;
@@ -721,10 +728,13 @@ async function handleStartClick(targetId) {
   renderCards();
 
   try {
-    const res = await fetch(`/api/targets/${encodeURIComponent(targetId)}/start`, {
-      method: 'POST',
-      headers: { 'X-Requested-With': 'trello-trigger' },
-    });
+    const res = await fetch(
+      `/api/targets/${encodeURIComponent(targetId)}/start`,
+      {
+        method: 'POST',
+        headers: { 'X-Requested-With': 'trello-trigger' },
+      }
+    );
     const body = await res.json().catch(() => ({}));
     if (!res.ok) {
       state.pendingStartIds.delete(targetId);
@@ -741,7 +751,9 @@ async function handleStartClick(targetId) {
 }
 
 cardsGrid.addEventListener('click', (event) => {
-  const manageTrigger = event.target.closest('button[data-action="open-manage"]');
+  const manageTrigger = event.target.closest(
+    'button[data-action="open-manage"]'
+  );
   if (manageTrigger) {
     openManageSheet();
     return;

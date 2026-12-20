@@ -5,7 +5,7 @@ import { promisify } from 'node:util';
 
 const execFileAsync = promisify(execFile);
 
-export const ACTIVE_THREAD_STATUSES = new Set([
+const ACTIVE_THREAD_STATUSES = new Set([
   'preparing',
   'queued',
   'starting',
@@ -13,7 +13,7 @@ export const ACTIVE_THREAD_STATUSES = new Set([
   'waiting',
 ]);
 
-export function resolveGitDir(projectPath) {
+function resolveGitDir(projectPath) {
   const dotGit = path.join(projectPath, '.git');
   try {
     const stat = fs.statSync(dotGit);
@@ -37,7 +37,11 @@ export function resolveGitDir(projectPath) {
   return null;
 }
 
-export function readCoordinatorLease(projectPath, everyMinutes, nowMs = Date.now()) {
+export function readCoordinatorLease(
+  projectPath,
+  everyMinutes,
+  nowMs = Date.now()
+) {
   const gitDir = resolveGitDir(projectPath);
   if (!gitDir) return { live: false, runId: null, startedAt: null };
 
@@ -55,7 +59,11 @@ export function readCoordinatorLease(projectPath, everyMinutes, nowMs = Date.now
     }
     const ttlMs = 2 * everyMinutes * 60 * 1000;
     const live = nowMs - startedMs < ttlMs;
-    return { live, runId: live ? runId : null, startedAt: live ? startedAt : null };
+    return {
+      live,
+      runId: live ? runId : null,
+      startedAt: live ? startedAt : null,
+    };
   } catch {
     return { live: false, runId: null, startedAt: null };
   }
@@ -64,7 +72,8 @@ export function readCoordinatorLease(projectPath, everyMinutes, nowMs = Date.now
 export function summarizeThreadState(thread, lease) {
   const status = String(thread?.status || 'unknown');
   const activeRunId = thread?.activeRunId || null;
-  const threadRunning = Boolean(activeRunId) || ACTIVE_THREAD_STATUSES.has(status);
+  const threadRunning =
+    Boolean(activeRunId) || ACTIVE_THREAD_STATUSES.has(status);
   const pendingTasks = Array.isArray(thread?.pendingBackgroundTasks)
     ? thread.pendingBackgroundTasks
     : [];
@@ -99,12 +108,13 @@ export function summarizeThreadState(thread, lease) {
   };
 }
 
+/** @param {import('../types/internal.d.ts').T3ClientOptions} options */
 export function createT3Client({
   t3Bin,
   execFileImpl = execFileAsync,
   readLeaseImpl = readCoordinatorLease,
   timeoutMs = 30000,
-} = {}) {
+}) {
   const childEnv = {
     ...process.env,
     PATH: `/opt/homebrew/bin:/usr/local/bin:${process.env.PATH || '/usr/bin:/bin'}`,
@@ -134,7 +144,11 @@ export function createT3Client({
       if (!thread || thread.threadId !== target.threadId) {
         throw new Error(`Coordinator thread not found for "${target.id}".`);
       }
-      const lease = readLeaseImpl(target.projectPath, target.everyMinutes, nowMs);
+      const lease = readLeaseImpl(
+        target.projectPath,
+        target.everyMinutes,
+        nowMs
+      );
       return summarizeThreadState(thread, lease);
     },
 

@@ -20,11 +20,21 @@ import {
 const STATIC_FILES = new Map([
   ['/', { file: 'index.html', type: 'text/html; charset=utf-8' }],
   ['/index.html', { file: 'index.html', type: 'text/html; charset=utf-8' }],
+  [
+    '/ui/tokens.css',
+    { file: 'ui/tokens.css', type: 'text/css; charset=utf-8' },
+  ],
   ['/styles.css', { file: 'styles.css', type: 'text/css; charset=utf-8' }],
-  ['/app.js', { file: 'app.js', type: 'application/javascript; charset=utf-8' }],
+  [
+    '/app.js',
+    { file: 'app.js', type: 'application/javascript; charset=utf-8' },
+  ],
   [
     '/manifest.webmanifest',
-    { file: 'manifest.webmanifest', type: 'application/manifest+json; charset=utf-8' },
+    {
+      file: 'manifest.webmanifest',
+      type: 'application/manifest+json; charset=utf-8',
+    },
   ],
   ['/sw.js', { file: 'sw.js', type: 'application/javascript; charset=utf-8' }],
   ['/icon.svg', { file: 'icon.svg', type: 'image/svg+xml' }],
@@ -112,6 +122,7 @@ function checkCsrf(req) {
   return true;
 }
 
+/** @param {import('../types/internal.d.ts').AppServerOptions} options @returns {import('../types/internal.d.ts').AppServer} */
 export function createAppServer({
   config,
   manager,
@@ -130,8 +141,14 @@ export function createAppServer({
     aud: config.cfAccessAud,
     allowedEmails: config.allowedEmails,
   }),
-  triggerRateLimiter = createRateLimiter({ maxRequests: 20, windowMs: 15 * 60 * 1000 }),
-  testEmailRateLimiter = createRateLimiter({ maxRequests: 3, windowMs: 5 * 60 * 1000 }),
+  triggerRateLimiter = createRateLimiter({
+    maxRequests: 20,
+    windowMs: 15 * 60 * 1000,
+  }),
+  testEmailRateLimiter = createRateLimiter({
+    maxRequests: 3,
+    windowMs: 5 * 60 * 1000,
+  }),
   logger = console,
 }) {
   const sseClients = new Set();
@@ -139,10 +156,14 @@ export function createAppServer({
   let heartbeat = null;
 
   const adminEmailSet = new Set(
-    (config.adminEmails || []).map((e) => String(e).trim().toLowerCase()).filter(Boolean)
+    (config.adminEmails || [])
+      .map((e) => String(e).trim().toLowerCase())
+      .filter(Boolean)
   );
   function isAdminEmail(email) {
-    return Boolean(email && adminEmailSet.has(String(email).trim().toLowerCase()));
+    return Boolean(
+      email && adminEmailSet.has(String(email).trim().toLowerCase())
+    );
   }
 
   // Preload and pre-gzip static assets once at startup (zero disk I/O per request)
@@ -191,7 +212,8 @@ export function createAppServer({
       assetCache.set(`/logos/${file}`, {
         type: mime,
         raw,
-        gzip: mime === 'image/svg+xml' ? zlib.gzipSync(raw, { level: 9 }) : null,
+        gzip:
+          mime === 'image/svg+xml' ? zlib.gzipSync(raw, { level: 9 }) : null,
       });
     }
   }
@@ -250,12 +272,18 @@ export function createAppServer({
 
   const server = http.createServer(async (req, res) => {
     try {
-      const contentLength = Number.parseInt(req.headers['content-length'] || '0', 10);
+      const contentLength = Number.parseInt(
+        req.headers['content-length'] || '0',
+        10
+      );
       if (Number.isFinite(contentLength) && contentLength > 4096) {
         return sendJson(res, 413, { error: 'Payload too large.' });
       }
 
-      const url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
+      const url = new URL(
+        req.url || '/',
+        `http://${req.headers.host || 'localhost'}`
+      );
       const { pathname } = url;
 
       if (pathname === '/healthz' && req.method === 'GET') {
@@ -270,14 +298,21 @@ export function createAppServer({
       // Internal OTP routes callable ONLY by the Cloudflare Worker with X-Origin-Token
       if (pathname.startsWith('/internal/')) {
         if (!config.originSharedSecret || !originTokenValid) {
-          return sendJson(res, 401, { error: 'Unauthorized internal request.' });
+          return sendJson(res, 401, {
+            error: 'Unauthorized internal request.',
+          });
         }
-        if (pathname === '/internal/auth/request-otp' && req.method === 'POST') {
+        if (
+          pathname === '/internal/auth/request-otp' &&
+          req.method === 'POST'
+        ) {
           const body = await readJsonBody(req);
           const clientKey = String(req.headers['x-forwarded-for'] || 'worker');
           const result = await otpManager.requestCode(body.email, clientKey);
           if (!result.ok) {
-            return sendJson(res, result.statusCode || 400, { error: result.error });
+            return sendJson(res, result.statusCode || 400, {
+              error: result.error,
+            });
           }
           return sendJson(res, 200, { ok: true });
         }
@@ -297,15 +332,19 @@ export function createAppServer({
       let viaWorkerProxy = false;
       if (originTokenValid) {
         viaWorkerProxy = true;
-        const workerEmail = String(req.headers['x-authenticated-email'] || '').trim().toLowerCase();
+        const workerEmail = String(req.headers['x-authenticated-email'] || '')
+          .trim()
+          .toLowerCase();
         const isPublicPwaAsset =
           req.method === 'GET' && PUBLIC_PWA_ASSET_PATHS.has(pathname);
-        if (!isPublicPwaAsset && config.allowedEmails?.length > 0) {
+        if (!isPublicPwaAsset && (config.allowedEmails?.length ?? 0) > 0) {
           if (!workerEmail) {
             return sendJson(res, 401, { error: 'Sign-in required.' });
           }
           if (!otpManager.isAllowedEmail(workerEmail)) {
-            return sendJson(res, 403, { error: 'Your account is not authorized.' });
+            return sendJson(res, 403, {
+              error: 'Your account is not authorized.',
+            });
           }
         }
         actorEmail = workerEmail || null;
@@ -340,9 +379,13 @@ export function createAppServer({
           }
           const bootData = buildStatusPayload(actorEmail, viaWorkerProxy);
           const safeJson = JSON.stringify(bootData).replace(/</g, '\\u003c');
-          const html = indexTemplate.replace('__BOOT_STATE__', safeJson);
-          const acceptsGzip = /\bgzip\b/i.test(String(req.headers['accept-encoding'] || ''));
-          const payload = acceptsGzip ? zlib.gzipSync(html) : Buffer.from(html, 'utf8');
+          const html = indexTemplate.replace('"__BOOT_STATE__"', safeJson);
+          const acceptsGzip = /\bgzip\b/i.test(
+            String(req.headers['accept-encoding'] || '')
+          );
+          const payload = acceptsGzip
+            ? zlib.gzipSync(html)
+            : Buffer.from(html, 'utf8');
           const headers = {
             'Content-Type': 'text/html; charset=utf-8',
             'Cache-Control': 'no-store',
@@ -367,7 +410,8 @@ export function createAppServer({
               ? 'public, max-age=31536000, immutable'
               : 'public, max-age=3600';
         const acceptsGzip =
-          cached.gzip && /\bgzip\b/i.test(String(req.headers['accept-encoding'] || ''));
+          cached.gzip &&
+          /\bgzip\b/i.test(String(req.headers['accept-encoding'] || ''));
         const body = acceptsGzip ? cached.gzip : cached.raw;
         const headers = {
           'Content-Type': cached.type,
@@ -385,7 +429,11 @@ export function createAppServer({
         if (typeof manager.refreshIfStale === 'function') {
           manager.refreshIfStale(15000).catch(() => {});
         }
-        return sendJson(res, 200, buildStatusPayload(actorEmail, viaWorkerProxy));
+        return sendJson(
+          res,
+          200,
+          buildStatusPayload(actorEmail, viaWorkerProxy)
+        );
       }
 
       if (pathname === '/api/events' && req.method === 'GET') {
@@ -399,7 +447,9 @@ export function createAppServer({
           Connection: 'keep-alive',
           'X-Accel-Buffering': 'no',
         });
-        res.write(`event: state\ndata: ${JSON.stringify(manager.getSnapshot())}\n\n`);
+        res.write(
+          `event: state\ndata: ${JSON.stringify(manager.getSnapshot())}\n\n`
+        );
         sseClients.add(res);
         syncHeartbeat();
         if (typeof manager.setWatcherCount === 'function') {
@@ -445,9 +495,14 @@ export function createAppServer({
         }
         if (pathname === '/api/admin/targets' && req.method === 'POST') {
           if (!viaWorkerProxy && !checkCsrf(req)) {
-            return sendJson(res, 403, { error: 'Invalid request origin or headers.' });
+            return sendJson(res, 403, {
+              error: 'Invalid request origin or headers.',
+            });
           }
-          if (viaWorkerProxy && req.headers['x-requested-with'] !== 'trello-trigger') {
+          if (
+            viaWorkerProxy &&
+            req.headers['x-requested-with'] !== 'trello-trigger'
+          ) {
             return sendJson(res, 403, { error: 'Invalid request headers.' });
           }
           const body = await readJsonBody(req);
@@ -475,7 +530,9 @@ export function createAppServer({
             });
             const match = discovered.find((b) => b.id === targetId);
             if (!match) {
-              return sendJson(res, 404, { error: 'Project not found on host.' });
+              return sendJson(res, 404, {
+                error: 'Project not found on host.',
+              });
             }
             if (!match.ready || !match.threadId || !match.trelloUrl) {
               return sendJson(res, 400, {
@@ -504,7 +561,9 @@ export function createAppServer({
             const withoutOld = currentTargets.filter((t) => t.id !== match.id);
             nextTargets = [...withoutOld, nextEntry];
           } else {
-            return sendJson(res, 400, { error: 'Action must be enable or disable.' });
+            return sendJson(res, 400, {
+              error: 'Action must be enable or disable.',
+            });
           }
 
           const validated = validateTargets(nextTargets, { allowEmpty: true });
@@ -514,20 +573,26 @@ export function createAppServer({
           const saved = saveTargetsImpl(config.targetsFile, validated);
           const snapshot = manager.reloadTargets(saved);
           config.targets = saved;
-          logger.info(`[admin] ${action}d target "${targetId}" (by ${actorEmail})`);
+          logger.info(
+            `[admin] ${action}d target "${targetId}" (by ${actorEmail})`
+          );
           return sendJson(res, 200, { ok: true, snapshot });
         }
         return sendJson(res, 404, { error: 'Not found.' });
       }
 
-      const startMatch = /^\/api\/targets\/([a-z0-9][a-z0-9_-]{0,39})\/start$/.exec(
-        pathname
-      );
+      const startMatch =
+        /^\/api\/targets\/([a-z0-9][a-z0-9_-]{0,39})\/start$/.exec(pathname);
       if (startMatch && req.method === 'POST') {
         if (!viaWorkerProxy && !checkCsrf(req)) {
-          return sendJson(res, 403, { error: 'Invalid request origin or headers.' });
+          return sendJson(res, 403, {
+            error: 'Invalid request origin or headers.',
+          });
         }
-        if (viaWorkerProxy && req.headers['x-requested-with'] !== 'trello-trigger') {
+        if (
+          viaWorkerProxy &&
+          req.headers['x-requested-with'] !== 'trello-trigger'
+        ) {
           return sendJson(res, 403, { error: 'Invalid request headers.' });
         }
         const limit = triggerRateLimiter.check(actorKey);
@@ -535,7 +600,9 @@ export function createAppServer({
           return sendJson(
             res,
             429,
-            { error: `Too many requests. Try again in ${limit.retryAfterSec}s.` },
+            {
+              error: `Too many requests. Try again in ${limit.retryAfterSec}s.`,
+            },
             { 'Retry-After': String(limit.retryAfterSec) }
           );
         }
@@ -551,9 +618,14 @@ export function createAppServer({
 
       if (pathname === '/api/notify/test' && req.method === 'POST') {
         if (!viaWorkerProxy && !checkCsrf(req)) {
-          return sendJson(res, 403, { error: 'Invalid request origin or headers.' });
+          return sendJson(res, 403, {
+            error: 'Invalid request origin or headers.',
+          });
         }
-        if (viaWorkerProxy && req.headers['x-requested-with'] !== 'trello-trigger') {
+        if (
+          viaWorkerProxy &&
+          req.headers['x-requested-with'] !== 'trello-trigger'
+        ) {
           return sendJson(res, 403, { error: 'Invalid request headers.' });
         }
         if (!notifier.enabled) {
@@ -566,7 +638,9 @@ export function createAppServer({
           return sendJson(
             res,
             429,
-            { error: `Please wait ${limit.retryAfterSec}s before sending another test email.` },
+            {
+              error: `Please wait ${limit.retryAfterSec}s before sending another test email.`,
+            },
             { 'Retry-After': String(limit.retryAfterSec) }
           );
         }
@@ -603,8 +677,6 @@ export function createAppServer({
     }
   });
 
-  server.reloadLogos = reloadLogos;
-
   server.on('close', () => {
     unsubscribe();
     if (heartbeat) {
@@ -621,5 +693,5 @@ export function createAppServer({
     sseClients.clear();
   });
 
-  return server;
+  return Object.assign(server, { reloadLogos });
 }

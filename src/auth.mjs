@@ -6,7 +6,7 @@ function base64UrlDecode(str) {
   return Buffer.from(normalized + '='.repeat(padLen), 'base64');
 }
 
-export function parseJwtParts(token) {
+function parseJwtParts(token) {
   const parts = String(token || '').split('.');
   if (parts.length !== 3) {
     throw new Error('Malformed JWT.');
@@ -18,6 +18,7 @@ export function parseJwtParts(token) {
   return { header, payload, signature, signingInput };
 }
 
+/** @param {import('../types/internal.d.ts').CfAccessVerifierOptions} [options] */
 export function createCfAccessVerifier({
   teamDomain,
   aud,
@@ -50,7 +51,9 @@ export function createCfAccessVerifier({
       signal: AbortSignal.timeout(10000),
     });
     if (!res.ok) {
-      throw new Error(`Failed to fetch Cloudflare Access certs (HTTP ${res.status}).`);
+      throw new Error(
+        `Failed to fetch Cloudflare Access certs (HTTP ${res.status}).`
+      );
     }
     const data = await res.json();
     const keys = Array.isArray(data?.keys) ? data.keys : [];
@@ -72,7 +75,11 @@ export function createCfAccessVerifier({
 
   function isEmailAllowed(email) {
     if (allowedSet.size === 0) return true;
-    return allowedSet.has(String(email || '').trim().toLowerCase());
+    return allowedSet.has(
+      String(email || '')
+        .trim()
+        .toLowerCase()
+    );
   }
 
   return {
@@ -101,9 +108,14 @@ export function createCfAccessVerifier({
           };
         }
         try {
-          const { header, payload, signature, signingInput } = parseJwtParts(jwt);
+          const { header, payload, signature, signingInput } =
+            parseJwtParts(jwt);
           if (header.alg !== 'RS256') {
-            return { ok: false, statusCode: 401, error: 'Unsupported token algorithm.' };
+            return {
+              ok: false,
+              statusCode: 401,
+              error: 'Unsupported token algorithm.',
+            };
           }
           let keys = await fetchJwks(false);
           let jwk = findKey(keys, header.kid);
@@ -112,7 +124,11 @@ export function createCfAccessVerifier({
             jwk = findKey(keys, header.kid);
           }
           if (!jwk) {
-            return { ok: false, statusCode: 401, error: 'Unknown signing key.' };
+            return {
+              ok: false,
+              statusCode: 401,
+              error: 'Unknown signing key.',
+            };
           }
 
           const publicKey = crypto.createPublicKey({ key: jwk, format: 'jwk' });
@@ -123,30 +139,60 @@ export function createCfAccessVerifier({
             signature
           );
           if (!validSig) {
-            return { ok: false, statusCode: 401, error: 'Invalid access token signature.' };
+            return {
+              ok: false,
+              statusCode: 401,
+              error: 'Invalid access token signature.',
+            };
           }
 
           const nowSec = Math.floor(now() / 1000);
           if (typeof payload.exp !== 'number' || payload.exp <= nowSec - 30) {
-            return { ok: false, statusCode: 401, error: 'Access token expired.' };
+            return {
+              ok: false,
+              statusCode: 401,
+              error: 'Access token expired.',
+            };
           }
           if (typeof payload.nbf === 'number' && payload.nbf > nowSec + 30) {
-            return { ok: false, statusCode: 401, error: 'Access token not yet valid.' };
+            return {
+              ok: false,
+              statusCode: 401,
+              error: 'Access token not yet valid.',
+            };
           }
           if (payload.iss !== expectedIssuer) {
-            return { ok: false, statusCode: 401, error: 'Invalid token issuer.' };
+            return {
+              ok: false,
+              statusCode: 401,
+              error: 'Invalid token issuer.',
+            };
           }
-          const audList = Array.isArray(payload.aud) ? payload.aud : [payload.aud];
+          const audList = Array.isArray(payload.aud)
+            ? payload.aud
+            : [payload.aud];
           if (!audList.includes(aud)) {
-            return { ok: false, statusCode: 401, error: 'Invalid token audience.' };
+            return {
+              ok: false,
+              statusCode: 401,
+              error: 'Invalid token audience.',
+            };
           }
 
           const email = String(payload.email || headerEmail || '').trim();
           if (!email) {
-            return { ok: false, statusCode: 401, error: 'Token missing user email.' };
+            return {
+              ok: false,
+              statusCode: 401,
+              error: 'Token missing user email.',
+            };
           }
           if (!isEmailAllowed(email)) {
-            return { ok: false, statusCode: 403, error: 'Your account is not authorized.' };
+            return {
+              ok: false,
+              statusCode: 403,
+              error: 'Your account is not authorized.',
+            };
           }
           return { ok: true, email };
         } catch {
@@ -167,14 +213,22 @@ export function createCfAccessVerifier({
         };
       }
       if (!isEmailAllowed(headerEmail)) {
-        return { ok: false, statusCode: 403, error: 'Your account is not authorized.' };
+        return {
+          ok: false,
+          statusCode: 403,
+          error: 'Your account is not authorized.',
+        };
       }
       return { ok: true, email: headerEmail };
     },
   };
 }
 
-export function createRateLimiter({ maxRequests, windowMs, now = () => Date.now() }) {
+export function createRateLimiter({
+  maxRequests,
+  windowMs,
+  now = () => Date.now(),
+}) {
   const buckets = new Map();
 
   function pruneStale(cutoff) {

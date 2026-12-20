@@ -2,12 +2,10 @@ import crypto from 'node:crypto';
 import { createRateLimiter } from './auth.mjs';
 
 function hashCode(salt, code) {
-  return crypto
-    .createHash('sha256')
-    .update(`${salt}:${code}`, 'utf8')
-    .digest();
+  return crypto.createHash('sha256').update(`${salt}:${code}`, 'utf8').digest();
 }
 
+/** @param {import('../types/internal.d.ts').OtpManagerOptions} options */
 export function createOtpManager({
   allowedEmails = [],
   notifier,
@@ -42,14 +40,24 @@ export function createOtpManager({
 
   return {
     isAllowedEmail(email) {
-      return allowedSet.has(String(email || '').trim().toLowerCase());
+      return allowedSet.has(
+        String(email || '')
+          .trim()
+          .toLowerCase()
+      );
     },
 
     async requestCode(rawEmail, clientKey = 'unknown') {
       pruneExpired();
-      const email = String(rawEmail || '').trim().toLowerCase();
+      const email = String(rawEmail || '')
+        .trim()
+        .toLowerCase();
       if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-        return { ok: false, statusCode: 400, error: 'Please enter a valid email address.' };
+        return {
+          ok: false,
+          statusCode: 400,
+          error: 'Please enter a valid email address.',
+        };
       }
 
       const globalLimit = globalLimiter.check(clientKey);
@@ -89,7 +97,9 @@ export function createOtpManager({
       const res = await notifier.sendOtp({ to: email, code });
       if (!res.sent) {
         challenges.delete(email);
-        logger.error(`[otp] Failed to send OTP email: ${res.error || 'unknown'}`);
+        logger.error(
+          `[otp] Failed to send OTP email: ${res.error || 'unknown'}`
+        );
         return {
           ok: false,
           statusCode: 502,
@@ -102,7 +112,9 @@ export function createOtpManager({
 
     verifyCode(rawEmail, rawCode) {
       pruneExpired();
-      const email = String(rawEmail || '').trim().toLowerCase();
+      const email = String(rawEmail || '')
+        .trim()
+        .toLowerCase();
       const code = String(rawCode || '').replace(/\s+/g, '');
       if (!email || !/^\d{6}$/.test(code)) {
         return { ok: false, error: 'Enter the 6-digit code from your email.' };
@@ -111,7 +123,10 @@ export function createOtpManager({
       const entry = challenges.get(email);
       if (!entry || entry.expiresAt <= now()) {
         challenges.delete(email);
-        return { ok: false, error: 'That code is invalid or expired. Request a new one.' };
+        return {
+          ok: false,
+          error: 'That code is invalid or expired. Request a new one.',
+        };
       }
 
       entry.attempts += 1;
@@ -126,7 +141,10 @@ export function createOtpManager({
             error: 'Too many incorrect attempts. Please request a new code.',
           };
         }
-        return { ok: false, error: 'Incorrect code. Please check your email and try again.' };
+        return {
+          ok: false,
+          error: 'Incorrect code. Please check your email and try again.',
+        };
       }
 
       challenges.delete(email);

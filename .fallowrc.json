@@ -1,3 +1,4 @@
 {
-  "ignorePatterns": [".hooks/**"]
+  "entry": ["public/sw.js", "worker/index.mjs"],
+  "ignorePatterns": [".hooks/**", ".agents/**", ".claude/**"]
 }

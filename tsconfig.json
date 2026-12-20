@@ -3,12 +3,14 @@
     "strict": true,
     "allowJs": true,
     "checkJs": true,
-    "noEmit": true
+    "noEmit": true,
+    "types": ["node"]
   },
   "include": [
     "public",
     "scripts",
     "src",
+    "types",
     "worker",
     "test",
     "tests",

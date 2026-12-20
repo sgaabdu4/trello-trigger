@@ -1,4 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none">
+  <title>Board Check</title>
   <rect width="128" height="128" rx="30" fill="#141413" />
   <rect x="26" y="26" width="32" height="72" rx="9" fill="#FFFFFF" />
   <rect x="70" y="26" width="32" height="44" rx="9" fill="#FFFFFF" />

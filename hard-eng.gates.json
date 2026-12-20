@@ -1,5 +1,15 @@
 {
   "version": 1,
+  "shipping": {
+    "base": "main",
+    "checks": ["hard-eng"],
+    "ui_paths": ["public/**", "worker/login-assets.mjs"],
+    "ui_library": ["public/ui/**"],
+    "ci_seconds": 300,
+    "pre_push_seconds": 300,
+    "pre_push_mutation_seconds": 0,
+    "delivery": []
+  },
   "packages": [
     {
       "name": ".",

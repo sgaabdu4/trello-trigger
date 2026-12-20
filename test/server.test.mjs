@@ -31,7 +31,13 @@ function signTestJwt(payload, privateKey, kid = 'key-1') {
 }
 
 test('UI and Worker login assets contain zero gradients and zero inline style attrs (strict CSP)', () => {
-  for (const filename of ['index.html', 'styles.css', 'app.js', 'icon.svg']) {
+  for (const filename of [
+    'index.html',
+    'styles.css',
+    'ui/tokens.css',
+    'app.js',
+    'icon.svg',
+  ]) {
     const content = fs.readFileSync(path.join(publicDir, filename), 'utf8');
     assert.doesNotMatch(
       content,
@@ -45,6 +51,36 @@ test('UI and Worker login assets contain zero gradients and zero inline style at
         `Found inline style attribute blocked by CSP style-src 'self' in public/${filename}`
       );
     }
+  }
+  const stylesCss = fs.readFileSync(path.join(publicDir, 'styles.css'), 'utf8');
+  const reducedMatch = stylesCss.match(
+    /@media \(prefers-reduced-motion: reduce\)\s*\{([^{]+)\{([^}]+)\}\s*\}/
+  );
+  assert.ok(reducedMatch, 'Expected reduced-motion media query rule');
+  const reducedSelectors = new Set(
+    reducedMatch[1]
+      .split(',')
+      .map((s) => s.replace(/\s+/g, ' ').trim())
+      .filter(Boolean)
+  );
+  const reducedBody = reducedMatch[2];
+  assert.match(reducedBody, /animation-duration:\s*1ms\s*;/);
+  assert.match(reducedBody, /animation-iteration-count:\s*1\s*;/);
+  assert.match(reducedBody, /transition-duration:\s*1ms\s*;/);
+  for (const requiredSelector of [
+    '.timer-colon',
+    '.orbital-spinner',
+    '.orbital-spinner circle.arc',
+    '.flow-node[data-state="active"]',
+    '.flow-steps[data-tone="working"] .flow-node[data-state="active"]',
+    '.flow-segment[data-state="active"] .flow-segment-fill',
+    '.status-pill[data-tone="working"] .status-dot',
+    '.conn-inline[data-state="reconnecting"] .conn-dot',
+  ]) {
+    assert.ok(
+      reducedSelectors.has(requiredSelector),
+      `Expected reduced-motion selector list to include exact selector ${requiredSelector}`
+    );
   }
   const workerAssets = fs.readFileSync(
     path.join(rootDir, 'worker', 'login-assets.mjs'),
@@ -66,12 +102,19 @@ test('Cloudflare Access verifier enforces RS256 JWT signature, aud, iss, exp, an
   const { publicKey, privateKey } = crypto.generateKeyPairSync('rsa', {
     modulusLength: 2048,
   });
-  const jwk = { ...publicKey.export({ format: 'jwk' }), kid: 'key-1', use: 'sig', alg: 'RS256' };
+  const jwk = {
+    ...publicKey.export({ format: 'jwk' }),
+    kid: 'key-1',
+    use: 'sig',
+    alg: 'RS256',
+  };
 
+  const fixedNowMs = Date.parse('2026-12-20T18:00:00.000Z');
   const verifier = createCfAccessVerifier({
     teamDomain: 'example-team.cloudflareaccess.com',
     aud: 'aud-123',
     allowedEmails: ['colleague@example.com'],
+    now: () => fixedNowMs,
     fetchImpl: async () => ({
       ok: true,
       status: 200,
@@ -79,7 +122,7 @@ test('Cloudflare Access verifier enforces RS256 JWT signature, aud, iss, exp, an
     }),
   });
 
-  const nowSec = Math.floor(Date.now() / 1000);
+  const nowSec = Math.floor(fixedNowMs / 1000);
   const validJwt = signTestJwt(
     {
       iss: 'https://example-team.cloudflareaccess.com',
@@ -219,7 +262,9 @@ test('HTTP server enforces CSRF, CF Access, rejects unknown targets, and hides i
 
     // /api/status with allowed email -> 200 and never leaks threadId or projectPath
     const statusRes = await fetch(`${baseUrl}/api/status`, {
-      headers: { 'cf-access-authenticated-user-email': 'colleague@example.com' },
+      headers: {
+        'cf-access-authenticated-user-email': 'colleague@example.com',
+      },
     });
     assert.equal(statusRes.status, 200);
     const statusText = await statusRes.text();
@@ -233,7 +278,9 @@ test('HTTP server enforces CSRF, CF Access, rejects unknown targets, and hides i
     // POST without CSRF header -> 403
     const noCsrf = await fetch(`${baseUrl}/api/targets/project-alpha/start`, {
       method: 'POST',
-      headers: { 'cf-access-authenticated-user-email': 'colleague@example.com' },
+      headers: {
+        'cf-access-authenticated-user-email': 'colleague@example.com',
+      },
     });
     assert.equal(noCsrf.status, 403);
 
@@ -380,7 +427,9 @@ test('Owner-only /api/admin routes block non-admins, require CSRF, hot-reload bo
 
     // Colleague sees isAdmin=false and gets 403 on admin routes
     const colleagueStatus = await (
-      await fetch(`${baseUrl}/api/status`, { headers: workerHeaders('colleague@example.com') })
+      await fetch(`${baseUrl}/api/status`, {
+        headers: workerHeaders('colleague@example.com'),
+      })
     ).json();
     assert.equal(colleagueStatus.isAdmin, false);
 
@@ -402,7 +451,9 @@ test('Owner-only /api/admin routes block non-admins, require CSRF, hot-reload bo
 
     // Owner sees isAdmin=true and discovers boards (without leaking projectPath/threadId)
     const ownerStatus = await (
-      await fetch(`${baseUrl}/api/status`, { headers: workerHeaders('owner@example.com') })
+      await fetch(`${baseUrl}/api/status`, {
+        headers: workerHeaders('owner@example.com'),
+      })
     ).json();
     assert.equal(ownerStatus.isAdmin, true);
 
@@ -412,7 +463,10 @@ test('Owner-only /api/admin routes block non-admins, require CSRF, hot-reload bo
     assert.equal(discoverRes.status, 200);
     const discoverText = await discoverRes.text();
     assert.doesNotMatch(discoverText, /thread-beta/);
-    assert.doesNotMatch(discoverText, new RegExp(tmpDir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+    assert.doesNotMatch(
+      discoverText,
+      new RegExp(tmpDir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+    );
     const discoverJson = JSON.parse(discoverText);
     assert.equal(discoverJson.boards.length, 2);
 
@@ -447,13 +501,16 @@ test('Owner-only /api/admin routes block non-admins, require CSRF, hot-reload bo
     assert.equal(savedOnDisk.length, 2);
 
     // Start project-alpha, then attempt to disable it -> 409 AND targets.json unchanged on disk!
-    const startAlpha = await fetch(`${baseUrl}/api/targets/project-alpha/start`, {
-      method: 'POST',
-      headers: {
-        ...workerHeaders('owner@example.com'),
-        'x-requested-with': 'trello-trigger',
-      },
-    });
+    const startAlpha = await fetch(
+      `${baseUrl}/api/targets/project-alpha/start`,
+      {
+        method: 'POST',
+        headers: {
+          ...workerHeaders('owner@example.com'),
+          'x-requested-with': 'trello-trigger',
+        },
+      }
+    );
     assert.equal(startAlpha.status, 202);
 
     const disableBusy = await fetch(`${baseUrl}/api/admin/targets`, {

@@ -1,4 +1,9 @@
-import { LOGIN_CSS, LOGIN_HTML, LOGIN_JS, OFFLINE_HTML } from './login-assets.mjs';
+import {
+  LOGIN_CSS,
+  LOGIN_HTML,
+  LOGIN_JS,
+  OFFLINE_HTML,
+} from './login-assets.mjs';
 
 const COOKIE_NAME = '__Host-bt_session';
 const SESSION_TTL_SECONDS = 30 * 24 * 60 * 60; // 30 days
@@ -15,7 +20,10 @@ const textEncoder = new TextEncoder();
 function toBase64Url(bytes) {
   let binary = '';
   for (const b of bytes) binary += String.fromCharCode(b);
-  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+  return btoa(binary)
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_')
+    .replace(/=+$/g, '');
 }
 
 function fromBase64Url(str) {
@@ -68,9 +76,15 @@ async function verifySession(cookieValue, secret) {
       textEncoder.encode(payloadB64)
     );
     if (!valid) return null;
-    const payload = JSON.parse(new TextDecoder().decode(fromBase64Url(payloadB64)));
+    const payload = JSON.parse(
+      new TextDecoder().decode(fromBase64Url(payloadB64))
+    );
     const nowSec = Math.floor(Date.now() / 1000);
-    if (!payload?.email || typeof payload.exp !== 'number' || payload.exp <= nowSec) {
+    if (
+      !payload?.email ||
+      typeof payload.exp !== 'number' ||
+      payload.exp <= nowSec
+    ) {
       return null;
     }
     return payload;
@@ -97,7 +111,8 @@ function securityHeaders(extra = {}) {
     'X-Content-Type-Options': 'nosniff',
     'X-Frame-Options': 'DENY',
     'Referrer-Policy': 'no-referrer',
-    'Permissions-Policy': 'camera=(), microphone=(), geolocation=(), payment=()',
+    'Permissions-Policy':
+      'camera=(), microphone=(), geolocation=(), payment=()',
     'Content-Security-Policy':
       "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; manifest-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'none'",
     ...extra,
@@ -120,7 +135,11 @@ function checkSameOriginPost(request) {
     return false;
   }
   const secFetchSite = request.headers.get('sec-fetch-site');
-  if (secFetchSite && secFetchSite !== 'same-origin' && secFetchSite !== 'none') {
+  if (
+    secFetchSite &&
+    secFetchSite !== 'same-origin' &&
+    secFetchSite !== 'none'
+  ) {
     return false;
   }
   const origin = request.headers.get('origin');
@@ -138,10 +157,13 @@ function checkSameOriginPost(request) {
 async function fetchOrigin(env, pathnameAndQuery, init = {}) {
   const headers = new Headers(init.headers || {});
   headers.set('x-origin-token', env.ORIGIN_SHARED_SECRET);
-  return env.VPC_ORIGIN.fetch(`http://trello-trigger.internal${pathnameAndQuery}`, {
-    ...init,
-    headers,
-  });
+  return env.VPC_ORIGIN.fetch(
+    `http://trello-trigger.internal${pathnameAndQuery}`,
+    {
+      ...init,
+      headers,
+    }
+  );
 }
 
 export default {
@@ -181,7 +203,10 @@ export default {
         for (const [k, v] of Object.entries(securityHeaders())) {
           headers.set(k, v);
         }
-        return new Response(upstream.body, { status: upstream.status, headers });
+        return new Response(upstream.body, {
+          status: upstream.status,
+          headers,
+        });
       } catch {
         return new Response('Offline', { status: 503 });
       }

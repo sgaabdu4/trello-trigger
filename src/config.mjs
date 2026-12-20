@@ -1,6 +1,19 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+/** @param {string} metaUrl @param {string | undefined} argvEntry */
+export function isDirectExecution(metaUrl, argvEntry) {
+  if (!argvEntry) return false;
+  try {
+    return (
+      fs.realpathSync(argvEntry) === fs.realpathSync(fileURLToPath(metaUrl))
+    );
+  } catch {
+    return path.resolve(argvEntry) === fileURLToPath(metaUrl);
+  }
+}
 
 export const DEFAULT_MANUAL_PROMPT = [
   "Manual on-demand run triggered by the owner's Trello trigger app.",
@@ -28,7 +41,7 @@ export function parseDotEnv(content) {
   return result;
 }
 
-export function loadEnvFile(filePath) {
+function loadEnvFile(filePath) {
   if (!fs.existsSync(filePath)) return {};
   return parseDotEnv(fs.readFileSync(filePath, 'utf8'));
 }
@@ -127,7 +140,9 @@ export function validateTargets(rawTargets, { allowEmpty = true } = {}) {
       (!/^\/logos\/[a-z0-9][a-z0-9_.-]{0,60}\.(svg|png|webp)$/i.test(logoUrl) ||
         logoUrl.includes('..'))
     ) {
-      throw new Error(`Target "${id}" logoUrl must be a safe /logos/ filename.`);
+      throw new Error(
+        `Target "${id}" logoUrl must be a safe /logos/ filename.`
+      );
     }
 
     return {
@@ -173,7 +188,10 @@ function resolveScanDirs(rawScanDirs, targets) {
   return Array.from(dirs);
 }
 
-export function loadConfig({ rootDir = process.cwd(), env = process.env } = {}) {
+export function loadConfig({
+  rootDir = process.cwd(),
+  env = process.env,
+} = {}) {
   const dotEnv = loadEnvFile(path.join(rootDir, '.env'));
   const merged = { ...dotEnv, ...env };
 
@@ -199,8 +217,11 @@ export function loadConfig({ rootDir = process.cwd(), env = process.env } = {}) 
   }
 
   const allowedEmails = parseList(merged.ALLOWED_EMAILS);
-  const adminEmails = parseList(merged.ADMIN_EMAILS).map((e) => e.toLowerCase());
-  const ownerName = String(merged.OWNER_NAME || 'the owner').trim() || 'the owner';
+  const adminEmails = parseList(merged.ADMIN_EMAILS).map((e) =>
+    e.toLowerCase()
+  );
+  const ownerName =
+    String(merged.OWNER_NAME || 'the owner').trim() || 'the owner';
 
   return {
     rootDir,

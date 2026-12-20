@@ -1,5 +1,4 @@
-// Minimal pass-through service worker so Android Chrome supports
-// "Install app" / "Add to Home Screen" without caching live API state.
+// Pass-through service worker for Android PWA install without caching live API state.
 self.addEventListener('install', () => {
   self.skipWaiting();
 });
