@@ -18,7 +18,7 @@ Deliverables: None
 
 ## Repository context
 
-Owners: `.github/workflows/hard-eng.yml` and `.github/workflows/pr-text.yml` (Hard Eng GitHub Actions workflows); `hard-eng.gates.json` (`pre_push_checks: "ci"`, `actionlint`, `zizmor`); `src/config.mjs`, `src/discover.mjs`, `src/t3.mjs`, `src/otp.mjs`, `src/server.mjs`, `scripts/setup.mjs`, `worker/index.mjs`, `types/internal.d.ts`, `test/worker.test.mjs` (JSDoc type debt burn-down and reload inspection assertion); `hard-eng.debt.json` (shrink-only debt record).
+Owners: `.github/workflows/hard-eng.yml` and `.github/workflows/pr-text.yml` (Hard Eng GitHub Actions workflows); `hard-eng.gates.json` (`pre_push_checks: "ci"`, `actionlint`, `zizmor`); `src/config.mjs`, `src/discover.mjs`, `src/t3.mjs`, `src/otp.mjs`, `scripts/setup.mjs`, `worker/index.mjs`, `types/internal.d.ts`, `test/worker.test.mjs` (JSDoc type debt burn-down and reload inspection assertion); `hard-eng.debt.json` (shrink-only debt record).
 Same cause: N/A — CI workflow enablement and static type debt paydown, not a bug fix.
 Single source: Workflow files come directly from Hard Eng's generated template (`setup.sh`), and shared Worker/service/CLI types live in `types/internal.d.ts`.
 

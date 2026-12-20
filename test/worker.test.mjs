@@ -433,9 +433,15 @@ test('register-target.mjs registers and removes targets and src/index.mjs starts
       registerSignals: false,
       logger: { log() {}, info() {}, error() {} },
     });
+    /** @type {Array<() => void>} */
+    const cancelWaits = [];
     /** @param {(event: { type: string, data?: { targets?: Array<{ id?: string, activeTaskCount?: number }> } }) => boolean} predicate @param {string} label */
     const waitForManagerEvent = (predicate, label) =>
       new Promise((resolve, reject) => {
+        const cancel = () => {
+          clearTimeout(timer);
+          unsub();
+        };
         const timer = setTimeout(() => {
           unsub();
           reject(new Error(`Timed out waiting for manager event: ${label}`));
@@ -445,12 +451,12 @@ test('register-target.mjs registers and removes targets and src/index.mjs starts
             /** @type {{ type: string, data?: { targets?: Array<{ id?: string, activeTaskCount?: number }> } }} */ event
           ) => {
             if (predicate(event)) {
-              clearTimeout(timer);
-              unsub();
+              cancel();
               resolve(undefined);
             }
           }
         );
+        cancelWaits.push(cancel);
       });
     try {
       const startupDone = waitForManagerEvent(
@@ -508,6 +514,7 @@ test('register-target.mjs registers and removes targets and src/index.mjs starts
       await reloadedInspected;
       assert.equal(app.manager.getSnapshot().targets[0]?.activeTaskCount, 2);
     } finally {
+      for (const cancel of cancelWaits) cancel();
       app.manager.stop();
       await new Promise((resolve) =>
         app.server.close(() => resolve(undefined))

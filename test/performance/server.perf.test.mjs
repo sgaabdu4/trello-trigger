@@ -48,6 +48,7 @@ test('SSR index and /api/status meet p95 latency budget under 50ms', async () =>
     async triggerTarget() {},
   };
   const config = {
+    targetsFile: '/tmp/perf-targets.json',
     requireOriginToken: true,
     originSharedSecret: 'perf-test-secret',
     requireCfAccess: false,

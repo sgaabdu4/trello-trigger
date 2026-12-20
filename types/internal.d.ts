@@ -136,7 +136,7 @@ export type CfAccessVerifier = ReturnType<typeof createCfAccessVerifier>;
 export type RateLimiter = ReturnType<typeof createRateLimiter>;
 
 export interface AppConfig {
-  targetsFile?: string;
+  targetsFile: string;
   scanDirs?: string[];
   appUrl?: string;
   ownerName?: string;
