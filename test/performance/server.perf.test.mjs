@@ -6,6 +6,8 @@ import { DEFAULT_MANUAL_PROMPT } from '../../src/config.mjs';
 import { createNotifier } from '../../src/notify.mjs';
 import { createAppServer } from '../../src/server.mjs';
 import { createCoordinatorManager } from '../../src/state.mjs';
+import { asRecord } from '../../src/untrusted.mjs';
+import { idsIn } from '../helpers.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const publicDir = path.resolve(__dirname, '..', '..', 'public');
@@ -108,8 +110,8 @@ test('SSR index and /api/status meet p95 latency budget under 50ms', async () =>
       bootMatch,
       'Expected embedded boot-state JSON script in SSR HTML'
     );
-    const bootData = JSON.parse(bootMatch[1]);
-    assert.equal(bootData.targets?.[0]?.id, 'project-alpha');
+    const bootData = asRecord(JSON.parse(bootMatch[1]));
+    assert.equal(idsIn(bootData.targets)[0], 'project-alpha');
 
     const iterations = 40;
     /** @type {number[]} */

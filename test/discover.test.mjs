@@ -54,6 +54,7 @@ test('discoverBoards finds trello.json repos, detects logos, copies safely, and 
   );
 
   const t3Client = {
+    /** @param {string} projectPath */
     async listProjectThreads(projectPath) {
       if (projectPath === repoA) {
         return [{ threadId: 'thread-acme', title: 'Acme Coordinator' }];

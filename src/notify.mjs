@@ -1,9 +1,16 @@
 import crypto from 'node:crypto';
 import net from 'node:net';
 import tls from 'node:tls';
+import { errorText } from './untrusted.mjs';
 
+/** @typedef {import('../types/internal.d.ts').EmailConfig} EmailConfig */
+/** @typedef {import('../types/internal.d.ts').EmailContent} EmailContent */
+/** @typedef {import('../types/internal.d.ts').SmtpSendParams} SmtpSendParams */
+/** @typedef {{ resolve: (line: string) => void, reject: (error: Error) => void }} LineWaiter */
+
+/** @param {number | null | undefined} ms */
 function formatDuration(ms) {
-  if (!Number.isFinite(ms) || ms < 0) return '';
+  if (typeof ms !== 'number' || !Number.isFinite(ms) || ms < 0) return '';
   const totalSeconds = Math.max(1, Math.round(ms / 1000));
   const hours = Math.floor(totalSeconds / 3600);
   const minutes = Math.floor((totalSeconds % 3600) / 60);
@@ -13,12 +20,14 @@ function formatDuration(ms) {
   return `${seconds}s`;
 }
 
+/** @param {string | null | undefined} value */
 function sanitizeHeader(value) {
   return String(value || '')
     .replace(/[\r\n]+/g, ' ')
     .trim();
 }
 
+/** @param {string | null | undefined} value */
 function escapeHtml(value) {
   return String(value || '')
     .replace(/&/g, '&amp;')
@@ -28,11 +37,13 @@ function escapeHtml(value) {
     .replace(/'/g, '&#39;');
 }
 
+/** @param {string} fromHeader */
 function extractAddress(fromHeader) {
   const match = /<([^>]+)>/.exec(fromHeader);
   return (match ? match[1] : fromHeader).trim();
 }
 
+/** @param {string} address */
 function maskEmail(address) {
   const parts = String(address || '').split('@');
   if (parts.length !== 2) return '***';
@@ -42,6 +53,7 @@ function maskEmail(address) {
   return `${visible}@${domain}`;
 }
 
+/** @param {Omit<EmailContent, 'subject'>} content */
 function buildEmailBodies({
   title,
   summary,
@@ -91,6 +103,7 @@ function buildEmailBodies({
   return { text, html };
 }
 
+/** @param {SmtpSendParams & { fetchImpl: NonNullable<import('../types/internal.d.ts').NotifierOptions['fetchImpl']> }} params */
 async function sendViaResend({ email, subject, text, html, fetchImpl }) {
   const res = await fetchImpl('https://api.resend.com/emails', {
     method: 'POST',
@@ -115,10 +128,14 @@ async function sendViaResend({ email, subject, text, html, fetchImpl }) {
   }
 }
 
+/** @param {net.Socket} socket */
 function createLineReader(socket) {
   let buffer = '';
+  /** @type {string[]} */
   const lines = [];
+  /** @type {LineWaiter[]} */
   const waiters = [];
+  /** @type {Error | null} */
   let closedErr = null;
 
   socket.setEncoding('utf8');
@@ -128,25 +145,32 @@ function createLineReader(socket) {
     while (idx !== -1) {
       const line = buffer.slice(0, idx);
       buffer = buffer.slice(idx + 2);
-      if (waiters.length > 0) {
-        waiters.shift().resolve(line);
+      const waiter = waiters.shift();
+      if (waiter) {
+        waiter.resolve(line);
       } else {
         lines.push(line);
       }
       idx = buffer.indexOf('\r\n');
     }
   });
+  /** @param {Error} err */
+  function rejectWaiters(err) {
+    for (const waiter of waiters.splice(0)) waiter.reject(err);
+  }
   socket.on('error', (err) => {
     closedErr = err;
-    while (waiters.length > 0) waiters.shift().reject(err);
+    rejectWaiters(err);
   });
   socket.on('close', () => {
     closedErr = closedErr || new Error('SMTP connection closed unexpectedly.');
-    while (waiters.length > 0) waiters.shift().reject(closedErr);
+    rejectWaiters(closedErr);
   });
 
+  /** @returns {Promise<string>} */
   async function nextLine() {
-    if (lines.length > 0) return lines.shift();
+    const line = lines.shift();
+    if (line !== undefined) return line;
     if (closedErr) throw closedErr;
     return new Promise((resolve, reject) => waiters.push({ resolve, reject }));
   }
@@ -166,14 +190,25 @@ function createLineReader(socket) {
   return { readResponse };
 }
 
+/** @param {string} message */
 function dotStuff(message) {
   return message.replace(/\r?\n/g, '\r\n').replace(/^\./gm, '..');
 }
 
+/** @param {EmailConfig} email */
+function smtpRoute({ smtp, from, to }) {
+  if (!smtp?.port || !from || !to) {
+    throw new Error('SMTP settings are incomplete.');
+  }
+  return { ...smtp, port: smtp.port, from, to };
+}
+
+/** @param {SmtpSendParams} params */
 async function sendViaSmtp({ email, subject, text, html }) {
-  const { host, port, user, pass } = email.smtp;
+  const { host, port, user, pass, from, to } = smtpRoute(email);
   const implicitTls = port === 465;
 
+  /** @type {net.Socket} */
   let socket = await new Promise((resolve, reject) => {
     const sock = implicitTls
       ? tls.connect({ host, port, servername: host, timeout: 15000 })
@@ -186,6 +221,7 @@ async function sendViaSmtp({ email, subject, text, html }) {
   });
 
   let reader = createLineReader(socket);
+  /** @param {string} expectedPrefix @param {string} label */
   const expect = async (expectedPrefix, label) => {
     const res = await reader.readResponse();
     if (!String(res.code).startsWith(expectedPrefix)) {
@@ -195,6 +231,7 @@ async function sendViaSmtp({ email, subject, text, html }) {
     }
     return res;
   };
+  /** @param {string} line @param {string} expectedPrefix @param {string} label */
   const command = async (line, expectedPrefix, label) => {
     socket.write(`${line}\r\n`);
     return expect(expectedPrefix, label);
@@ -228,17 +265,17 @@ async function sendViaSmtp({ email, subject, text, html }) {
     ).toString('base64');
     await command(`AUTH PLAIN ${authPlain}`, '2', 'AUTH PLAIN');
 
-    const envelopeFrom = extractAddress(email.from);
+    const envelopeFrom = extractAddress(from);
     await command(`MAIL FROM:<${envelopeFrom}>`, '2', 'MAIL FROM');
-    for (const recipient of email.to) {
+    for (const recipient of to) {
       await command(`RCPT TO:<${extractAddress(recipient)}>`, '2', 'RCPT TO');
     }
     await command('DATA', '3', 'DATA');
 
     const boundary = `b_${crypto.randomBytes(12).toString('hex')}`;
     const rawMime = [
-      `From: ${sanitizeHeader(email.from)}`,
-      `To: ${email.to.map(sanitizeHeader).join(', ')}`,
+      `From: ${sanitizeHeader(from)}`,
+      `To: ${to.map(sanitizeHeader).join(', ')}`,
       `Subject: ${sanitizeHeader(subject)}`,
       `Date: ${new Date().toUTCString()}`,
       `Message-ID: <${crypto.randomUUID()}@trello-trigger.local>`,
@@ -277,6 +314,7 @@ export function createNotifier({
 } = {}) {
   const enabled = Boolean(email?.enabled && email.provider && email.to?.length);
 
+  /** @param {EmailContent} content @returns {Promise<{ sent: boolean, reason?: string, error?: string }>} */
   async function sendEmail({
     subject,
     title,
@@ -314,9 +352,9 @@ export function createNotifier({
     }
 
     logger.error(
-      `[notify] Failed to send email via ${email.provider}: ${lastError?.message || lastError}`
+      `[notify] Failed to send email via ${email.provider}: ${errorText(lastError)}`
     );
-    return { sent: false, error: lastError?.message || 'Unknown email error' };
+    return { sent: false, error: errorText(lastError) };
   }
 
   return {
@@ -339,6 +377,7 @@ export function createNotifier({
       };
     },
 
+    /** @param {{ target: { id: string, name: string, trelloUrl: string }, durationMs: number | null, outcome?: string }} run */
     async notifyFinished({ target, durationMs, outcome = 'completed' }) {
       const durationText = formatDuration(durationMs);
       const isProblem = outcome === 'failed' || outcome === 'interrupted';
@@ -361,6 +400,7 @@ export function createNotifier({
       });
     },
 
+    /** @param {EmailContent & { to: string }} message @returns {Promise<{ sent: boolean, reason?: string, error?: string }>} */
     async sendEmailTo({ to, subject, title, summary, trelloUrl, actionLabel }) {
       if (!enabled || !email) {
         return { sent: false, reason: 'disabled' };
@@ -398,14 +438,15 @@ export function createNotifier({
         }
       }
       logger.error(
-        `[notify] Failed to send email via ${email.provider}: ${lastError?.message || lastError}`
+        `[notify] Failed to send email via ${email.provider}: ${errorText(lastError)}`
       );
       return {
         sent: false,
-        error: lastError?.message || 'Unknown email error',
+        error: errorText(lastError),
       };
     },
 
+    /** @param {{ to: string, code: string }} message */
     async sendOtp({ to, code }) {
       const spaced = `${code.slice(0, 3)} ${code.slice(3)}`;
       return this.sendEmailTo({
@@ -417,6 +458,7 @@ export function createNotifier({
       });
     },
 
+    /** @param {string | null} [firstTrelloUrl] */
     async sendTest(firstTrelloUrl) {
       return sendEmail({
         subject: 'Board Check — Email notifications are ready',

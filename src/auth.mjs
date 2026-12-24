@@ -1,18 +1,27 @@
 import crypto from 'node:crypto';
+import { asRecord } from './untrusted.mjs';
 
+/** @typedef {crypto.webcrypto.JsonWebKey & { kid?: unknown }} SigningKey */
+
+/** @param {string} str */
 function base64UrlDecode(str) {
   const normalized = str.replace(/-/g, '+').replace(/_/g, '/');
   const padLen = (4 - (normalized.length % 4)) % 4;
   return Buffer.from(normalized + '='.repeat(padLen), 'base64');
 }
 
+/** @param {string} token */
 function parseJwtParts(token) {
   const parts = String(token || '').split('.');
   if (parts.length !== 3) {
     throw new Error('Malformed JWT.');
   }
-  const header = JSON.parse(base64UrlDecode(parts[0]).toString('utf8'));
-  const payload = JSON.parse(base64UrlDecode(parts[1]).toString('utf8'));
+  const header = asRecord(
+    JSON.parse(base64UrlDecode(parts[0]).toString('utf8'))
+  );
+  const payload = asRecord(
+    JSON.parse(base64UrlDecode(parts[1]).toString('utf8'))
+  );
   const signature = base64UrlDecode(parts[2]);
   const signingInput = Buffer.from(`${parts[0]}.${parts[1]}`, 'utf8');
   return { header, payload, signature, signingInput };
@@ -39,6 +48,7 @@ export function createCfAccessVerifier({
     allowedEmails.map((e) => String(e).trim().toLowerCase()).filter(Boolean)
   );
 
+  /** @type {SigningKey[] | null} */
   let cachedKeys = null;
   let cachedAtMs = 0;
 
@@ -55,8 +65,9 @@ export function createCfAccessVerifier({
         `Failed to fetch Cloudflare Access certs (HTTP ${res.status}).`
       );
     }
-    const data = await res.json();
-    const keys = Array.isArray(data?.keys) ? data.keys : [];
+    const data = asRecord(await res.json());
+    /** @type {SigningKey[]} */
+    const keys = Array.isArray(data.keys) ? data.keys.map(asRecord) : [];
     if (keys.length === 0) {
       throw new Error('Cloudflare Access certs response contained no keys.');
     }
@@ -65,6 +76,7 @@ export function createCfAccessVerifier({
     return keys;
   }
 
+  /** @param {SigningKey[]} keys @param {unknown} kid */
   function findKey(keys, kid) {
     if (kid) {
       const exact = keys.find((k) => k.kid === kid);
@@ -73,6 +85,7 @@ export function createCfAccessVerifier({
     return keys.length === 1 ? keys[0] : null;
   }
 
+  /** @param {string} email */
   function isEmailAllowed(email) {
     if (allowedSet.size === 0) return true;
     return allowedSet.has(
@@ -85,6 +98,7 @@ export function createCfAccessVerifier({
   return {
     jwtEnabled: Boolean(cleanDomain && aud),
 
+    /** @param {Pick<import('node:http').IncomingMessage, 'headers'>} req @param {{ requireCfAccess?: boolean }} [options] @returns {Promise<{ ok: true, email: string | null } | { ok: false, statusCode: number, error: string }>} */
     async verifyRequest(req, { requireCfAccess = false } = {}) {
       const headerEmail = String(
         req.headers['cf-access-authenticated-user-email'] || ''
@@ -224,13 +238,16 @@ export function createCfAccessVerifier({
   };
 }
 
+/** @param {{ maxRequests: number, windowMs: number, now?: () => number }} options */
 export function createRateLimiter({
   maxRequests,
   windowMs,
   now = () => Date.now(),
 }) {
+  /** @type {Map<string, number[]>} */
   const buckets = new Map();
 
+  /** @param {number} cutoff */
   function pruneStale(cutoff) {
     for (const [k, list] of buckets.entries()) {
       const kept = list.filter((ts) => ts > cutoff);
@@ -243,6 +260,7 @@ export function createRateLimiter({
   }
 
   return {
+    /** @param {string} key */
     check(key) {
       const t = now();
       const cutoff = t - windowMs;

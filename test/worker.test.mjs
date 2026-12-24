@@ -11,6 +11,7 @@ import {
 import { isDirectExecution } from '../src/config.mjs';
 import { startApp } from '../src/index.mjs';
 import { createT3Client } from '../src/t3.mjs';
+import { asRecord } from '../src/untrusted.mjs';
 import worker from '../worker/index.mjs';
 import { setGlobalProp } from './helpers.mjs';
 
@@ -22,7 +23,7 @@ function buildMockOriginResponse(pathname, rawBody) {
     return new Response(JSON.stringify({ ok: true }), { status: 200 });
   }
   if (pathname === '/internal/auth/verify-otp') {
-    const parsed = JSON.parse(String(rawBody || '{}'));
+    const parsed = asRecord(JSON.parse(String(rawBody || '{}')));
     if (parsed.code === '123456') {
       return new Response(JSON.stringify({ ok: true, email: parsed.email }), {
         status: 200,
@@ -616,7 +617,11 @@ test('register-target.mjs registers and removes targets and src/index.mjs starts
     assert.equal(inspected.busy, false);
     const listed = await client.listProjectThreads(repoDir);
     assert.equal(listed.length, 1);
-    await client.triggerTarget({ threadId: 't-1', prompt: 'run' });
+    await client.triggerTarget({
+      id: 'demo',
+      threadId: 't-1',
+      prompt: 'run',
+    });
     assert.equal(calls.length, 3);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });

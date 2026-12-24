@@ -7,6 +7,7 @@ import { DEFAULT_MANUAL_PROMPT } from '../src/config.mjs';
 import { createNotifier } from '../src/notify.mjs';
 import { ConflictError, createCoordinatorManager } from '../src/state.mjs';
 import { readCoordinatorLease, summarizeThreadState } from '../src/t3.mjs';
+import { asRecord } from '../src/untrusted.mjs';
 
 function makeTargets() {
   return [
@@ -107,6 +108,7 @@ test('readCoordinatorLease respects 2x everyMinutes TTL', () => {
 test('manager handles multi-turn delegated run, debounces completion, notifies once, and enforces cooldown', async () => {
   let clock = Date.parse('2026-12-20T18:00:00.000Z');
   const targets = makeTargets();
+  /** @type {Record<string, ReturnType<typeof summarizeThreadState>>} */
   const stateByTarget = {
     'project-alpha': {
       status: 'completed',
@@ -137,12 +139,15 @@ test('manager handles multi-turn delegated run, debounces completion, notifies o
   };
 
   let triggeredCount = 0;
+  /** @type {Array<{ target: { id: string } }>} */
   const notifications = [];
 
   const t3Client = {
+    /** @param {{ id: string }} target */
     async inspectTarget(target) {
       return { ...stateByTarget[target.id] };
     },
+    /** @param {{ id: string }} target */
     async triggerTarget(target) {
       triggeredCount += 1;
       assert.equal(target.id, 'project-alpha');
@@ -151,6 +156,7 @@ test('manager handles multi-turn delegated run, debounces completion, notifies o
 
   const notifier = {
     enabled: true,
+    /** @param {{ target: { id: string } }} payload */
     async notifyFinished(payload) {
       notifications.push(payload);
       return { sent: true };
@@ -258,6 +264,7 @@ test('manager handles multi-turn delegated run, debounces completion, notifies o
 });
 
 test('notifier sends Resend email with Trello board link and masks setup info', async () => {
+  /** @type {Array<{ url: string, body: Record<string, unknown> }>} */
   const sentRequests = [];
   const notifier = createNotifier({
     ownerName: 'Alex',
@@ -270,7 +277,10 @@ test('notifier sends Resend email with Trello board link and masks setup info', 
       smtp: {},
     },
     fetchImpl: async (url, init) => {
-      sentRequests.push({ url, init, body: JSON.parse(init.body) });
+      sentRequests.push({
+        url,
+        body: asRecord(JSON.parse(String(init?.body))),
+      });
       return { ok: true, status: 200, text: async () => '{"id":"1"}' };
     },
     logger: { error() {} },
@@ -288,6 +298,9 @@ test('notifier sends Resend email with Trello board link and masks setup info', 
   assert.equal(res.sent, true);
   assert.equal(sentRequests.length, 1);
   assert.equal(sentRequests[0].url, 'https://api.resend.com/emails');
-  assert.match(sentRequests[0].body.subject, /Project Alpha finished/);
-  assert.match(sentRequests[0].body.html, /https:\/\/trello\.com\/b\/EXAMPLE1/);
+  assert.match(String(sentRequests[0].body.subject), /Project Alpha finished/);
+  assert.match(
+    String(sentRequests[0].body.html),
+    /https:\/\/trello\.com\/b\/EXAMPLE1/
+  );
 });

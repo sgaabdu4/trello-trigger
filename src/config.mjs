@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { asRecord } from './untrusted.mjs';
 
 /** @param {string} metaUrl @param {string | undefined} argvEntry */
 export function isDirectExecution(metaUrl, argvEntry) {
@@ -101,7 +102,7 @@ function expandHome(dirPath) {
   return dirPath;
 }
 
-/** @param {Array<Record<string, unknown>>} rawTargets @param {{ allowEmpty?: boolean }} [options] */
+/** @param {unknown} rawTargets @param {{ allowEmpty?: boolean }} [options] */
 export function validateTargets(rawTargets, { allowEmpty = true } = {}) {
   if (!Array.isArray(rawTargets)) {
     throw new Error('targets.json must contain a JSON array.');
@@ -110,10 +111,11 @@ export function validateTargets(rawTargets, { allowEmpty = true } = {}) {
     throw new Error('targets.json must contain a non-empty JSON array.');
   }
   const seen = new Set();
-  return rawTargets.map((entry, index) => {
-    if (!entry || typeof entry !== 'object') {
+  return rawTargets.map((rawEntry, index) => {
+    if (!rawEntry || typeof rawEntry !== 'object') {
       throw new Error(`Target at index ${index} must be an object.`);
     }
+    const entry = asRecord(rawEntry);
     const id = String(entry.id || '').trim();
     if (!/^[a-z0-9][a-z0-9_-]{0,39}$/.test(id)) {
       throw new Error(`Invalid target id "${id}" at index ${index}.`);

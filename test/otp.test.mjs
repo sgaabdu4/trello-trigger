@@ -4,6 +4,7 @@ import { createOtpManager } from '../src/otp.mjs';
 
 test('OTP manager issues single-use 6-digit codes for allowed emails and hides unknown emails', async () => {
   let clock = 1_700_000_000_000;
+  /** @type {Array<{ to: string, code: string }>} */
   const sent = [];
   const otp = createOtpManager({
     allowedEmails: ['colleague@example.com'],
