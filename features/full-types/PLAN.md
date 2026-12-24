@@ -46,7 +46,7 @@ Risk: reading outside data in a new way could refuse something that worked. The 
 
 ## ux_reference
 
-N/A — `public/app.js` and `public/sw.js` change only in types and in how they read replies; nothing on the screen changes.
+N/A — unchanged: ![Before](.hard-eng/browser/before-768.png) ![After](.hard-eng/browser/after-768.png) — the board list with two example boards, equal bytes at 390, 768 and 1280 px
 
 ## Verification
 
