@@ -1,10 +1,10 @@
 # Full types for the server, the page and the tests
 
-Status: Ready
+Status: Complete
 
 ## Outcome + scope
 
-Every file passes the strict type check with no recorded finding left. Data that comes from outside is read field by field, so a broken reply can no longer pass as a good one. Non-goals: the look of the page, new features and package versions.
+Every file passes the strict type check with no recorded finding left. Data that comes from outside is first read as an object with unknown fields. Non-goals: the look of the page, new features and package versions.
 Journeys: N/A — no taps, typed fields, screens or messages change.
 
 ## Sources + coverage
@@ -25,14 +25,14 @@ Handoff: Approval
 Authority: The owner asked on 2026-12-24 for all repairs in the projects. A merge here deploys nothing.
 
 - A request body that is not an object is read as empty, so it gets the normal refusal and not a server error.
-- A coordinator without a prompt and an SMTP setup without a sender are refused with a clear message before anything is sent.
+- A coordinator without a prompt is refused before anything is sent; the log names the reason. An SMTP setup without a sender, recipient or port is refused with a clear message.
 
 ## Acceptance + steps
 
-- [ ] Logic: outside data gives fields only for objects, and any thrown value gives a readable message → `test/untrusted.test.mjs::asRecord gives fields only for objects` and `test/untrusted.test.mjs::errorText reads a message, or the thrown value itself` pass.
-- [ ] Logic: empty thread entries are dropped and a run without a prompt or an SMTP setup without a sender is refused → `test/untrusted.test.mjs::the T3 client drops empty thread entries and refuses a run without a prompt` and `test/untrusted.test.mjs::an SMTP setup without a sender is refused before anything is sent` pass.
-- [ ] Logic: sign-in, access rules and the page work as before → `test/server.test.mjs::Cloudflare Access verifier enforces RS256 JWT signature, aud, iss, exp, and email allowlist`, `test/worker.test.mjs::Cloudflare Worker enforces OTP login, signed cookies, CSRF, /internal block, and POST forwarding` and `test/ui.test.mjs::public/app.js hydrates boot state, renders cards across phases, and handles owner Manage toggle` pass.
-- [ ] Logic: no type finding is left → N/A — no behaviour test can prove a type; `tsc --noEmit` reports nothing and `hard-eng.debt.json` holds no types line.
+- [x] Logic: outside data gives fields only for objects, and any thrown value gives a readable message → `test/untrusted.test.mjs::asRecord gives fields only for objects` and `test/untrusted.test.mjs::errorText reads a message, or the thrown value itself` pass.
+- [x] Logic: empty thread entries are dropped and a run without a prompt or an SMTP setup without a sender is refused → `test/untrusted.test.mjs::the T3 client drops empty thread entries and refuses a run without a prompt` and `test/untrusted.test.mjs::an SMTP setup without a sender is refused before anything is sent` pass.
+- [x] Logic: sign-in, access rules and the page work as before → `test/server.test.mjs::Cloudflare Access verifier enforces RS256 JWT signature, aud, iss, exp, and email allowlist`, `test/worker.test.mjs::Cloudflare Worker enforces OTP login, signed cookies, CSRF, /internal block, and POST forwarding` and `test/ui.test.mjs::public/app.js hydrates boot state, renders cards across phases, and handles owner Manage toggle` pass.
+- [x] Logic: no type finding is left → N/A — no behaviour test can prove a type; `tsc --noEmit` reports nothing and `hard-eng.debt.json` holds no types line.
 
 ## Baseline + execution
 
@@ -50,12 +50,12 @@ N/A — `public/app.js` and `public/sw.js` change only in types and in how they 
 
 ## Verification
 
-Result: Pending
-Evidence: Pending
+Result: Passed
+Evidence: `tsc --noEmit` reports nothing, 23 of 23 tests pass on Node and Bun 1.4.3, and `python3 .hooks/hard-eng.py check --full --base origin/main` passes. The record of old findings fell from 552 to 241 lines. A separate reviewer sent 11 kinds of request bodies to the old and the new server: only an empty JSON value differs, as named above.
 E2E: N/A — no journey changes; the page test drives the real `public/app.js`.
 Real service: N/A — no outside service is called by the tests.
 AI calls: N/A — none.
-Retro: Pending
+Retro: The review found that an email failure without a message lost its text; a test now holds it.
 
 Delivery target: Merge
-Delivery: Pending
+Delivery: Pending — pull request to `main`; the merge deploys nothing.

@@ -58,3 +58,22 @@ test('an SMTP setup without a sender is refused before anything is sent', async 
     error: 'SMTP settings are incomplete.',
   });
 });
+
+test('an email failure without a message is named as unknown', async () => {
+  const notifier = createNotifier({
+    email: {
+      enabled: true,
+      provider: 'resend',
+      to: ['colleague@example.com'],
+      from: 'noreply@example.com',
+    },
+    fetchImpl: async () => {
+      throw new AggregateError([new Error('ECONNREFUSED')]);
+    },
+    logger: { error() {} },
+  });
+  assert.deepEqual(await notifier.sendTest(), {
+    sent: false,
+    error: 'Unknown email error',
+  });
+});

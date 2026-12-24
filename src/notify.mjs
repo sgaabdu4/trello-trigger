@@ -20,6 +20,13 @@ function formatDuration(ms) {
   return `${seconds}s`;
 }
 
+/** @param {unknown} error */
+function failureText(error) {
+  return error instanceof Error && !error.message
+    ? 'Unknown email error'
+    : errorText(error);
+}
+
 /** @param {string | null | undefined} value */
 function sanitizeHeader(value) {
   return String(value || '')
@@ -354,7 +361,7 @@ export function createNotifier({
     logger.error(
       `[notify] Failed to send email via ${email.provider}: ${errorText(lastError)}`
     );
-    return { sent: false, error: errorText(lastError) };
+    return { sent: false, error: failureText(lastError) };
   }
 
   return {
@@ -442,7 +449,7 @@ export function createNotifier({
       );
       return {
         sent: false,
-        error: errorText(lastError),
+        error: failureText(lastError),
       };
     },
 
