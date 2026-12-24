@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { validateTargets } from './config.mjs';
+import { asRecord } from './untrusted.mjs';
 
 const SKIP_DIRS = new Set([
   'node_modules',
@@ -125,14 +126,14 @@ export function readTrelloConfig(projectPath) {
   const file = path.join(projectPath, 'trello.json');
   if (!fs.existsSync(file)) return null;
   try {
-    const data = JSON.parse(fs.readFileSync(file, 'utf8'));
-    const board = String(data?.board || '').trim();
+    const data = asRecord(JSON.parse(fs.readFileSync(file, 'utf8')));
+    const board = String(data.board || '').trim();
     if (!board) return null;
     const parsed = new URL(board);
     if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:')
       return null;
     const everyMinutes = Number.parseInt(
-      String(data?.timing?.everyMinutes ?? 58),
+      String(asRecord(data.timing).everyMinutes ?? 58),
       10
     );
     return {

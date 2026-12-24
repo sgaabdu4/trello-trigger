@@ -1,6 +1,13 @@
 import { EventEmitter } from 'node:events';
+import { errorText } from './untrusted.mjs';
+
+/** @typedef {import('../types/internal.d.ts').TargetEntry} TargetEntry */
+/** @typedef {import('../types/internal.d.ts').RunState} RunState */
+/** @typedef {import('../types/internal.d.ts').ManagerEvent} ManagerEvent */
+/** @typedef {ReturnType<typeof import('./t3.mjs').summarizeThreadState>} ThreadState */
 
 export class ConflictError extends Error {
+  /** @param {string} message */
   constructor(message) {
     super(message);
     this.name = 'ConflictError';
@@ -9,6 +16,7 @@ export class ConflictError extends Error {
 }
 
 export class NotFoundError extends Error {
+  /** @param {string} message */
   constructor(message) {
     super(message);
     this.name = 'NotFoundError';
@@ -17,6 +25,7 @@ export class NotFoundError extends Error {
 }
 
 export class ServiceUnavailableError extends Error {
+  /** @param {string} message */
   constructor(message) {
     super(message);
     this.name = 'ServiceUnavailableError';
@@ -24,6 +33,7 @@ export class ServiceUnavailableError extends Error {
   }
 }
 
+/** @param {TargetEntry} target @returns {RunState} */
 function createInitialState(target) {
   return {
     target,
@@ -67,7 +77,9 @@ export function createCoordinatorManager({
 }) {
   const emitter = new EventEmitter();
   let targets = [...initialTargets];
+  /** @type {Map<string, TargetEntry>} */
   const targetMap = new Map();
+  /** @type {Map<string, RunState>} */
   const stateMap = new Map();
   const triggerLocks = new Set();
 
@@ -76,15 +88,15 @@ export function createCoordinatorManager({
     stateMap.set(target.id, createInitialState(target));
   }
 
+  /** @type {ReturnType<typeof setTimeout> | null} */
   let pollTimer = null;
   let pollInFlight = false;
   let stopped = false;
   let watcherCount = 0;
   let lastFullPollAtMs = 0;
 
+  /** @param {RunState} s @returns {import('../types/internal.d.ts').TargetView} */
   function toPublicView(s) {
-    const cooldownMsLeft =
-      s.cooldownUntil && s.cooldownUntil > now() ? s.cooldownUntil - now() : 0;
     return {
       id: s.target.id,
       name: s.target.name,
@@ -101,7 +113,9 @@ export function createCoordinatorManager({
       lastDurationMs: s.lastDurationMs,
       lastOutcome: s.lastOutcome,
       cooldownUntil:
-        cooldownMsLeft > 0 ? new Date(s.cooldownUntil).toISOString() : null,
+        s.cooldownUntil && s.cooldownUntil > now()
+          ? new Date(s.cooldownUntil).toISOString()
+          : null,
       activeTaskCount: s.activeTaskCount,
       watchedPrCount: s.watchedPrCount,
       hostOnline: s.hostOnline,
@@ -112,7 +126,10 @@ export function createCoordinatorManager({
   function getSnapshot() {
     return {
       serverTime: new Date(now()).toISOString(),
-      targets: targets.map((t) => toPublicView(stateMap.get(t.id))),
+      targets: targets.flatMap((t) => {
+        const s = stateMap.get(t.id);
+        return s ? [toPublicView(s)] : [];
+      }),
     };
   }
 
@@ -120,6 +137,7 @@ export function createCoordinatorManager({
     return [...targets];
   }
 
+  /** @param {string} [eventType] @param {import('../types/internal.d.ts').ManagerEventData | null} [payload] */
   function emitUpdate(eventType = 'state', payload = null) {
     emitter.emit('event', {
       type: eventType,
@@ -156,21 +174,21 @@ export function createCoordinatorManager({
       // Only poll active project(s) while work is running
       pollTimer = setTimeout(() => {
         pollAll({ onlyIds: getActiveTargetIds() }).catch((err) => {
-          logger.error(`[poll] Unexpected error: ${err?.message || err}`);
+          logger.error(`[poll] Unexpected error: ${errorText(err)}`);
         });
       }, pollActiveMs);
     } else if (anyOfflineOrErrored && watcherCount > 0) {
       // Recover quickly from a transient T3 timeout while a user is watching
       pollTimer = setTimeout(() => {
         pollAll().catch((err) => {
-          logger.error(`[poll] Unexpected error: ${err?.message || err}`);
+          logger.error(`[poll] Unexpected error: ${errorText(err)}`);
         });
       }, 10000);
     } else if (watcherCount > 0 && targets.length > 0) {
       // Gently refresh only while a user has the page open
       pollTimer = setTimeout(() => {
         pollAll().catch((err) => {
-          logger.error(`[poll] Unexpected error: ${err?.message || err}`);
+          logger.error(`[poll] Unexpected error: ${errorText(err)}`);
         });
       }, pollWatchedIdleMs);
     } else {
@@ -182,6 +200,7 @@ export function createCoordinatorManager({
     }
   }
 
+  /** @param {ThreadState} summary @returns {RunState['phase']} */
   function deriveBusyPhase(summary) {
     if (summary.waitingForInput) return 'waiting_owner';
     if (
@@ -196,6 +215,7 @@ export function createCoordinatorManager({
     return 'checking';
   }
 
+  /** @param {string} id */
   async function reconcileTarget(id) {
     const s = stateMap.get(id);
     if (!s) return false;
@@ -208,7 +228,7 @@ export function createCoordinatorManager({
     } catch (err) {
       s._consecutiveErrors += 1;
       logger.error(
-        `[t3] Inspect failed for ${id} (${s._consecutiveErrors}/3): ${err?.message || err}`
+        `[t3] Inspect failed for ${id} (${s._consecutiveErrors}/3): ${errorText(err)}`
       );
       if (s._consecutiveErrors >= 3) {
         s.hostOnline = false;
@@ -328,6 +348,7 @@ export function createCoordinatorManager({
     return JSON.stringify(toPublicView(s)) !== prevSerialized;
   }
 
+  /** @param {{ forceEmit?: boolean, onlyIds?: string[] | null }} [options] */
   async function pollAll({ forceEmit = false, onlyIds = null } = {}) {
     if (pollInFlight) return getSnapshot();
     pollInFlight = true;
@@ -362,6 +383,7 @@ export function createCoordinatorManager({
     return pollAll();
   }
 
+  /** @param {TargetEntry[]} nextTargets */
   function assertCanReloadTargets(nextTargets) {
     const nextIds = new Set(nextTargets.map((t) => t.id));
     for (const [id, s] of stateMap.entries()) {
@@ -380,6 +402,7 @@ export function createCoordinatorManager({
     }
   }
 
+  /** @param {TargetEntry[]} nextTargets */
   function reloadTargets(nextTargets) {
     assertCanReloadTargets(nextTargets);
     const nextIds = new Set(nextTargets.map((t) => t.id));
@@ -408,7 +431,7 @@ export function createCoordinatorManager({
     if (addedIds.length > 0 && !stopped) {
       pollAll({ onlyIds: addedIds }).catch((err) => {
         logger.error(
-          `[reload] Initial poll for new targets failed: ${err?.message || err}`
+          `[reload] Initial poll for new targets failed: ${errorText(err)}`
         );
       });
     } else {
@@ -417,12 +440,13 @@ export function createCoordinatorManager({
     return getSnapshot();
   }
 
+  /** @param {number} count */
   function setWatcherCount(count) {
     const prev = watcherCount;
     watcherCount = Math.max(0, Number(count) || 0);
     if (watcherCount > 0 && prev === 0) {
       refreshIfStale(5000).catch((err) => {
-        logger.error(`[poll] Watcher refresh failed: ${err?.message || err}`);
+        logger.error(`[poll] Watcher refresh failed: ${errorText(err)}`);
       });
     } else {
       scheduleNextPoll();
@@ -432,7 +456,8 @@ export function createCoordinatorManager({
   /** @param {string} id @param {{ requestedBy?: string | null }} [options] */
   async function trigger(id, { requestedBy = null } = {}) {
     const target = targetMap.get(id);
-    if (!target) {
+    const s = stateMap.get(id);
+    if (!target || !s) {
       throw new NotFoundError(`Unknown project "${id}".`);
     }
     if (triggerLocks.has(id)) {
@@ -441,7 +466,6 @@ export function createCoordinatorManager({
 
     triggerLocks.add(id);
     try {
-      const s = stateMap.get(id);
       if (
         s.phase === 'starting' ||
         s.phase === 'checking' ||
@@ -464,9 +488,7 @@ export function createCoordinatorManager({
         s.hostOnline = false;
         s.errorMessage = 'T3 Code on the host is offline or unreachable.';
         emitUpdate('state');
-        logger.error(
-          `[trigger] Pre-check failed for ${id}: ${err?.message || err}`
-        );
+        logger.error(`[trigger] Pre-check failed for ${id}: ${errorText(err)}`);
         throw new ServiceUnavailableError(
           `T3 Code on the host is currently offline. Please check with ${ownerName}.`
         );
@@ -491,9 +513,7 @@ export function createCoordinatorManager({
       try {
         await t3Client.triggerTarget(target);
       } catch (err) {
-        logger.error(
-          `[trigger] Failed to send to ${id}: ${err?.message || err}`
-        );
+        logger.error(`[trigger] Failed to send to ${id}: ${errorText(err)}`);
         throw new ServiceUnavailableError(
           `Could not start ${target.name}. Please try again or check with ${ownerName}.`
         );
@@ -525,7 +545,7 @@ export function createCoordinatorManager({
   function start() {
     stopped = false;
     pollAll({ forceEmit: true }).catch((err) => {
-      logger.error(`[startup] Initial poll failed: ${err?.message || err}`);
+      logger.error(`[startup] Initial poll failed: ${errorText(err)}`);
     });
   }
 
@@ -537,6 +557,7 @@ export function createCoordinatorManager({
     }
   }
 
+  /** @param {(event: ManagerEvent) => void} listener */
   function subscribe(listener) {
     emitter.on('event', listener);
     return () => emitter.off('event', listener);

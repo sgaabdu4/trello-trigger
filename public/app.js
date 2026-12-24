@@ -1,22 +1,105 @@
-const cardsGrid = document.getElementById('cards-grid');
-const connectionPill = document.getElementById('connection-pill');
-const connectionLabel = document.getElementById('connection-label');
-const emailStatusText = document.getElementById('email-status-text');
-const testEmailBtn = document.getElementById('test-email-btn');
-const testEmailSep = document.getElementById('test-email-sep');
-const browserNotifyBtn = document.getElementById('browser-notify-btn');
-const browserNotifySep = document.getElementById('browser-notify-sep');
-const manageBtn = document.getElementById('manage-btn');
-const manageSep = document.getElementById('manage-sep');
-const signOutBtn = document.getElementById('sign-out-btn');
-const signOutSep = document.getElementById('sign-out-sep');
-const installBtn = document.getElementById('install-btn');
-const manageBackdrop = document.getElementById('manage-backdrop');
-const manageList = document.getElementById('manage-list');
-const manageRefreshBtn = document.getElementById('manage-refresh-btn');
-const manageCloseBtn = document.getElementById('manage-close-btn');
-const toastStack = document.getElementById('toast-stack');
+/** @typedef {import('../types/internal.d.ts').TargetView} TargetView */
+/** @typedef {import('../types/internal.d.ts').CardView} CardView */
+/** @typedef {import('../types/internal.d.ts').PageState} PageState */
+/** @typedef {import('../types/internal.d.ts').ServerReply} ServerReply */
 
+/** @typedef {import('../types/internal.d.ts').InstallPromptEvent} InstallPromptEvent */
+
+/** @param {string} id */
+function pageElement(id) {
+  const element = document.getElementById(id);
+  if (!element) throw new Error(`The page has no element "${id}".`);
+  return element;
+}
+
+/** @param {string} id */
+function pageButton(id) {
+  const element = pageElement(id);
+  if (!('disabled' in element)) throw new Error(`"${id}" is not a button.`);
+  return element;
+}
+
+/** @param {Event} event @param {string} action */
+function clickedButton(event, action) {
+  if (!(event.target instanceof Element)) return null;
+  const button = event.target.closest('button');
+  return button?.dataset.action === action ? button : null;
+}
+
+/** @param {unknown} value */
+function isNamed(value) {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    'id' in value &&
+    typeof value.id === 'string' &&
+    'name' in value &&
+    typeof value.name === 'string'
+  );
+}
+
+/** @param {unknown} value */
+function isNamedList(value) {
+  return Array.isArray(value) && value.every(isNamed);
+}
+
+/** @param {unknown} value @returns {value is ServerReply} */
+function isServerReply(value) {
+  if (typeof value !== 'object' || value === null) return false;
+  return (
+    (!('targets' in value) || isNamedList(value.targets)) &&
+    (!('boards' in value) || isNamedList(value.boards)) &&
+    (!('target' in value) || isNamed(value.target)) &&
+    (!('snapshot' in value) || isServerReply(value.snapshot))
+  );
+}
+
+/** @param {string} text */
+function parseReply(text) {
+  const reply = JSON.parse(text);
+  if (!isServerReply(reply)) throw new Error('Unexpected reply.');
+  return reply;
+}
+
+/** @param {Response} res @returns {Promise<ServerReply>} */
+async function readReply(res) {
+  try {
+    return parseReply(await res.text());
+  } catch {
+    return {};
+  }
+}
+
+/** @param {unknown} value @returns {value is typeof AudioContext} */
+function isAudioContext(value) {
+  return typeof value === 'function';
+}
+
+/** @param {Event} event @returns {event is InstallPromptEvent} */
+function isInstallPrompt(event) {
+  return 'prompt' in event && typeof event.prompt === 'function';
+}
+
+const cardsGrid = pageElement('cards-grid');
+const connectionPill = pageElement('connection-pill');
+const connectionLabel = pageElement('connection-label');
+const emailStatusText = pageElement('email-status-text');
+const testEmailBtn = pageButton('test-email-btn');
+const testEmailSep = pageElement('test-email-sep');
+const browserNotifyBtn = pageElement('browser-notify-btn');
+const browserNotifySep = pageElement('browser-notify-sep');
+const manageBtn = pageElement('manage-btn');
+const manageSep = pageElement('manage-sep');
+const signOutBtn = pageButton('sign-out-btn');
+const signOutSep = pageElement('sign-out-sep');
+const installBtn = pageElement('install-btn');
+const manageBackdrop = pageElement('manage-backdrop');
+const manageList = pageElement('manage-list');
+const manageRefreshBtn = pageButton('manage-refresh-btn');
+const manageCloseBtn = pageElement('manage-close-btn');
+const toastStack = pageElement('toast-stack');
+
+/** @type {PageState} */
 const state = {
   targets: [],
   ownerName: 'the owner',
@@ -33,6 +116,7 @@ const state = {
   clockTimer: null,
 };
 
+/** @param {string | null | undefined} text */
 function escapeHtml(text) {
   return String(text || '')
     .replace(/&/g, '&amp;')
@@ -42,20 +126,22 @@ function escapeHtml(text) {
     .replace(/'/g, '&#39;');
 }
 
+/** @param {number} ms */
 function formatClockParts(ms) {
   const totalSec = Math.max(0, Math.floor(ms / 1000));
   const hrs = Math.floor(totalSec / 3600);
   const mins = Math.floor((totalSec % 3600) / 60);
   const secs = totalSec % 60;
-  const pad = (n) => String(n).padStart(2, '0');
+  const pad = (/** @type {number} */ n) => String(n).padStart(2, '0');
   if (hrs > 0) {
     return `${hrs}<span class="timer-colon">:</span>${pad(mins)}<span class="timer-colon">:</span>${pad(secs)}`;
   }
   return `${pad(mins)}<span class="timer-colon">:</span>${pad(secs)}`;
 }
 
+/** @param {number | null | undefined} ms */
 function formatDurationWords(ms) {
-  if (!Number.isFinite(ms) || ms < 0) return '';
+  if (typeof ms !== 'number' || !Number.isFinite(ms) || ms < 0) return '';
   const totalSec = Math.max(1, Math.round(ms / 1000));
   const hrs = Math.floor(totalSec / 3600);
   const mins = Math.floor((totalSec % 3600) / 60);
@@ -65,6 +151,7 @@ function formatDurationWords(ms) {
   return `${secs}s`;
 }
 
+/** @param {string} message @param {string} [tone] */
 function showToast(message, tone = 'default') {
   const el = document.createElement('div');
   el.className = 'toast';
@@ -79,8 +166,10 @@ function showToast(message, tone = 'default') {
 
 function playFinishChime() {
   try {
-    const AudioCtx = window.AudioContext || window.webkitAudioContext;
-    if (!AudioCtx) return;
+    const AudioCtx =
+      window.AudioContext ||
+      ('webkitAudioContext' in window && window.webkitAudioContext);
+    if (!isAudioContext(AudioCtx)) return;
     const ctx = new AudioCtx();
     [587.33, 880].forEach((freq, i) => {
       const osc = ctx.createOscillator();
@@ -101,6 +190,7 @@ function playFinishChime() {
   }
 }
 
+/** @param {TargetView} target */
 function sendBrowserNotification(target) {
   if (!('Notification' in window) || Notification.permission !== 'granted') {
     return;
@@ -142,6 +232,7 @@ function checkSvg() {
   </svg>`;
 }
 
+/** @param {TargetView} target */
 function projectLogoHtml(target) {
   if (target.logoUrl) {
     return `<div class="project-logo"><img src="${escapeHtml(target.logoUrl)}?v=1" alt="${escapeHtml(target.name)} logo" width="38" height="38" /></div>`;
@@ -150,12 +241,14 @@ function projectLogoHtml(target) {
   return `<div class="project-logo"><span class="project-logo-fallback">${escapeHtml(initial)}</span></div>`;
 }
 
+/** @param {string | undefined} stepState @param {number} num */
 function nodeContent(stepState, num) {
   if (stepState === 'done') return checkSvg();
   if (stepState === 'active') return spinnerSvg();
   return String(num);
 }
 
+/** @param {TargetView} target @returns {CardView} */
 function getViewModel(target) {
   const isStartingLocally = state.pendingStartIds.has(target.id);
   const phase =
@@ -254,8 +347,9 @@ function getViewModel(target) {
   };
 }
 
+/** @param {CardView} vm */
 function buildFlowHtml(vm) {
-  if (!vm.showFlow) return '';
+  if (!vm.showFlow || !vm.nodes || !vm.segments) return '';
   const [n1, n2, n3] = vm.nodes;
   const [s1, s2] = vm.segments;
 
@@ -279,7 +373,9 @@ function buildFlowHtml(vm) {
   `;
 }
 
+/** @param {TargetView} target @param {CardView} vm */
 function buildActionsHtml(target, vm) {
+  const { cooldownSec = 0 } = vm;
   if (vm.mode === 'running' || vm.mode === 'waiting') {
     return `
       <div class="card-actions">
@@ -314,22 +410,22 @@ function buildActionsHtml(target, vm) {
           type="button"
           data-action="start"
           data-target-id="${escapeHtml(target.id)}"
-          ${vm.cooldownSec > 0 ? 'disabled' : ''}
+          ${cooldownSec > 0 ? 'disabled' : ''}
         >
           <span data-btn-label-for="${escapeHtml(target.id)}">${
-            vm.cooldownSec > 0 ? `Wait ${vm.cooldownSec}s` : 'Run again'
+            cooldownSec > 0 ? `Wait ${cooldownSec}s` : 'Run again'
           }</span>
         </button>
       </div>
     `;
   }
 
-  const disabled = vm.mode === 'offline' || vm.cooldownSec > 0;
+  const disabled = vm.mode === 'offline' || cooldownSec > 0;
   const label =
     vm.mode === 'offline'
       ? 'Host Offline'
-      : vm.cooldownSec > 0
-        ? `Wait ${vm.cooldownSec}s`
+      : cooldownSec > 0
+        ? `Wait ${cooldownSec}s`
         : 'Start Check';
 
   return `
@@ -357,6 +453,7 @@ function buildActionsHtml(target, vm) {
   `;
 }
 
+/** @param {TargetView} target @param {number} index */
 function buildCardHtml(target, index) {
   const vm = getViewModel(target);
   const elapsedMs =
@@ -510,8 +607,9 @@ function updateFooterControls() {
   browserNotifySep.classList.toggle('hidden', !askBrowser);
 }
 
+/** @param {ServerReply} snapshot */
 function applySnapshot(snapshot) {
-  if (!snapshot || !Array.isArray(snapshot.targets)) return;
+  if (!Array.isArray(snapshot.targets)) return;
   for (const t of snapshot.targets) {
     if (t.phase !== 'idle') {
       state.pendingStartIds.delete(t.id);
@@ -522,6 +620,7 @@ function applySnapshot(snapshot) {
   renderCards();
 }
 
+/** @param {ServerReply} data */
 function applyFullStatusPayload(data) {
   state.ownerName = data.ownerName || 'the owner';
   state.isAdmin = Boolean(data.isAdmin);
@@ -588,7 +687,7 @@ async function loadManageBoards() {
   renderManageList();
   try {
     const res = await fetch('/api/admin/discover', { cache: 'no-store' });
-    const data = await res.json().catch(() => ({}));
+    const data = await readReply(res);
     if (!res.ok) {
       showToast(data.error || 'Could not scan host projects.', 'error');
       state.manageBoards = [];
@@ -615,6 +714,7 @@ function closeManageSheet() {
   manageBackdrop.classList.add('hidden');
 }
 
+/** @param {string} boardId @param {boolean} currentlyEnabled */
 async function handleToggleBoard(boardId, currentlyEnabled) {
   state.manageBusyIds.add(boardId);
   renderManageList();
@@ -630,7 +730,7 @@ async function handleToggleBoard(boardId, currentlyEnabled) {
         action: currentlyEnabled ? 'disable' : 'enable',
       }),
     });
-    const data = await res.json().catch(() => ({}));
+    const data = await readReply(res);
     if (!res.ok) {
       showToast(data.error || 'Could not update board.', 'error');
       return;
@@ -660,7 +760,7 @@ function hydrateBootState() {
     if (!raw || raw === '__BOOT_STATE__' || raw === '"__BOOT_STATE__"') {
       return false;
     }
-    const data = JSON.parse(raw);
+    const data = parseReply(raw);
     applyFullStatusPayload(data);
     return true;
   } catch {
@@ -671,7 +771,7 @@ function hydrateBootState() {
 async function fetchInitialStatus() {
   const res = await fetch('/api/status', { cache: 'no-store' });
   if (!res.ok) throw new Error(`Status HTTP ${res.status}`);
-  const data = await res.json();
+  const data = parseReply(await res.text());
   applyFullStatusPayload(data);
 }
 
@@ -690,7 +790,7 @@ function connectEventStream() {
 
   es.addEventListener('state', (evt) => {
     try {
-      applySnapshot(JSON.parse(evt.data));
+      applySnapshot(parseReply(evt.data));
     } catch {
       // ignore
     }
@@ -698,7 +798,7 @@ function connectEventStream() {
 
   es.addEventListener('finished', (evt) => {
     try {
-      const payload = JSON.parse(evt.data);
+      const payload = parseReply(evt.data);
       if (payload.target?.id) {
         state.justFinishedIds.set(payload.target.id, Date.now());
       }
@@ -722,6 +822,7 @@ function connectEventStream() {
   };
 }
 
+/** @param {string} targetId */
 async function handleStartClick(targetId) {
   state.pendingStartIds.add(targetId);
   state.justFinishedIds.delete(targetId);
@@ -735,7 +836,7 @@ async function handleStartClick(targetId) {
         headers: { 'X-Requested-With': 'trello-trigger' },
       }
     );
-    const body = await res.json().catch(() => ({}));
+    const body = await readReply(res);
     if (!res.ok) {
       state.pendingStartIds.delete(targetId);
       renderCards();
@@ -751,14 +852,11 @@ async function handleStartClick(targetId) {
 }
 
 cardsGrid.addEventListener('click', (event) => {
-  const manageTrigger = event.target.closest(
-    'button[data-action="open-manage"]'
-  );
-  if (manageTrigger) {
+  if (clickedButton(event, 'open-manage')) {
     openManageSheet();
     return;
   }
-  const button = event.target.closest('button[data-action="start"]');
+  const button = clickedButton(event, 'start');
   if (!button || button.disabled) return;
   const targetId = button.dataset.targetId;
   if (targetId) handleStartClick(targetId);
@@ -783,7 +881,7 @@ manageBackdrop.addEventListener('click', (event) => {
 });
 
 manageList.addEventListener('click', (event) => {
-  const btn = event.target.closest('button[data-action="toggle-board"]');
+  const btn = clickedButton(event, 'toggle-board');
   if (!btn || btn.disabled) return;
   const boardId = btn.dataset.boardId;
   const currentlyEnabled = btn.dataset.enabled === 'true';
@@ -810,7 +908,7 @@ testEmailBtn.addEventListener('click', async () => {
       method: 'POST',
       headers: { 'X-Requested-With': 'trello-trigger' },
     });
-    const body = await res.json().catch(() => ({}));
+    const body = await readReply(res);
     if (!res.ok) {
       showToast(body.error || 'Could not send test email.', 'error');
     } else {
@@ -824,6 +922,7 @@ testEmailBtn.addEventListener('click', async () => {
 });
 
 window.addEventListener('beforeinstallprompt', (event) => {
+  if (!isInstallPrompt(event)) return;
   event.preventDefault();
   state.deferredInstallPrompt = event;
   installBtn.classList.remove('hidden');

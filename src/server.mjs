@@ -16,6 +16,10 @@ import {
   NotFoundError,
   ServiceUnavailableError,
 } from './state.mjs';
+import { asRecord } from './untrusted.mjs';
+
+/** @typedef {import('node:http').IncomingMessage} IncomingMessage */
+/** @typedef {import('node:http').ServerResponse} ServerResponse */
 
 const STATIC_FILES = new Map([
   ['/', { file: 'index.html', type: 'text/html; charset=utf-8' }],
@@ -50,6 +54,7 @@ const PUBLIC_PWA_ASSET_PATHS = new Set([
   '/sw.js',
 ]);
 
+/** @param {ServerResponse} res */
 function setSecurityHeaders(res) {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('X-Frame-Options', 'DENY');
@@ -64,6 +69,7 @@ function setSecurityHeaders(res) {
   );
 }
 
+/** @param {ServerResponse} res @param {number} statusCode @param {unknown} body @param {Record<string, string>} [extraHeaders] */
 function sendJson(res, statusCode, body, extraHeaders = {}) {
   setSecurityHeaders(res);
   res.writeHead(statusCode, {
@@ -74,6 +80,7 @@ function sendJson(res, statusCode, body, extraHeaders = {}) {
   res.end(JSON.stringify(body));
 }
 
+/** @param {string | string[] | undefined} provided @param {string | undefined} expected */
 function timingSafeMatches(provided, expected) {
   if (!provided || !expected) return false;
   const a = Buffer.from(String(provided), 'utf8');
@@ -82,6 +89,7 @@ function timingSafeMatches(provided, expected) {
   return crypto.timingSafeEqual(a, b);
 }
 
+/** @param {IncomingMessage} req */
 async function readJsonBody(req, maxBytes = 4096) {
   const chunks = [];
   let total = 0;
@@ -94,9 +102,10 @@ async function readJsonBody(req, maxBytes = 4096) {
   }
   const raw = Buffer.concat(chunks).toString('utf8').trim();
   if (!raw) return {};
-  return JSON.parse(raw);
+  return asRecord(JSON.parse(raw));
 }
 
+/** @param {IncomingMessage} req */
 function checkCsrf(req) {
   if (req.headers['x-requested-with'] !== 'trello-trigger') {
     return false;
@@ -151,8 +160,10 @@ export function createAppServer({
   }),
   logger = console,
 }) {
+  /** @type {Set<ServerResponse>} */
   const sseClients = new Set();
   const MAX_SSE_CLIENTS = 30;
+  /** @type {ReturnType<typeof setInterval> | null} */
   let heartbeat = null;
 
   const adminEmailSet = new Set(
@@ -160,6 +171,7 @@ export function createAppServer({
       .map((e) => String(e).trim().toLowerCase())
       .filter(Boolean)
   );
+  /** @param {string | null} email */
   function isAdminEmail(email) {
     return Boolean(
       email && adminEmailSet.has(String(email).trim().toLowerCase())
@@ -167,6 +179,7 @@ export function createAppServer({
   }
 
   // Preload and pre-gzip static assets once at startup (zero disk I/O per request)
+  /** @type {Map<string, { type: string, raw: Buffer, gzip: Buffer | null }>} */
   const assetCache = new Map();
   let indexTemplate = '';
   for (const [route, meta] of STATIC_FILES.entries()) {
@@ -254,6 +267,7 @@ export function createAppServer({
     }
   });
 
+  /** @param {string | null} actorEmail @param {boolean} viaWorkerProxy */
   function buildStatusPayload(actorEmail, viaWorkerProxy) {
     return {
       ...manager.getSnapshot(),
@@ -308,7 +322,10 @@ export function createAppServer({
         ) {
           const body = await readJsonBody(req);
           const clientKey = String(req.headers['x-forwarded-for'] || 'worker');
-          const result = await otpManager.requestCode(body.email, clientKey);
+          const result = await otpManager.requestCode(
+            String(body.email || ''),
+            clientKey
+          );
           if (!result.ok) {
             return sendJson(res, result.statusCode || 400, {
               error: result.error,
@@ -318,7 +335,10 @@ export function createAppServer({
         }
         if (pathname === '/internal/auth/verify-otp' && req.method === 'POST') {
           const body = await readJsonBody(req);
-          const result = otpManager.verifyCode(body.email, body.code);
+          const result = otpManager.verifyCode(
+            String(body.email || ''),
+            String(body.code || '')
+          );
           if (!result.ok) {
             return sendJson(res, 401, { ok: false, error: result.error });
           }
@@ -386,6 +406,7 @@ export function createAppServer({
           const payload = acceptsGzip
             ? zlib.gzipSync(html)
             : Buffer.from(html, 'utf8');
+          /** @type {Record<string, string>} */
           const headers = {
             'Content-Type': 'text/html; charset=utf-8',
             'Cache-Control': 'no-store',
@@ -409,17 +430,20 @@ export function createAppServer({
             : hasVersion
               ? 'public, max-age=31536000, immutable'
               : 'public, max-age=3600';
-        const acceptsGzip =
-          cached.gzip &&
-          /\bgzip\b/i.test(String(req.headers['accept-encoding'] || ''));
-        const body = acceptsGzip ? cached.gzip : cached.raw;
+        const gzip = /\bgzip\b/i.test(
+          String(req.headers['accept-encoding'] || '')
+        )
+          ? cached.gzip
+          : null;
+        const body = gzip ?? cached.raw;
+        /** @type {Record<string, string>} */
         const headers = {
           'Content-Type': cached.type,
           'Cache-Control': cacheControl,
           Vary: 'Accept-Encoding',
           'Content-Length': String(body.length),
         };
-        if (acceptsGzip) headers['Content-Encoding'] = 'gzip';
+        if (gzip) headers['Content-Encoding'] = 'gzip';
         res.writeHead(200, headers);
         res.end(body);
         return;
@@ -659,7 +683,7 @@ export function createAppServer({
 
       return sendJson(res, 404, { error: 'Not found.' });
     } catch (err) {
-      if (err?.message === 'PAYLOAD_TOO_LARGE') {
+      if (err instanceof Error && err.message === 'PAYLOAD_TOO_LARGE') {
         return sendJson(res, 413, { error: 'Payload too large.' });
       }
       if (err instanceof SyntaxError) {
@@ -672,7 +696,9 @@ export function createAppServer({
       ) {
         return sendJson(res, err.statusCode, { error: err.message });
       }
-      logger.error(`[http] Unhandled error: ${err?.stack || err}`);
+      logger.error(
+        `[http] Unhandled error: ${(err instanceof Error && err.stack) || err}`
+      );
       return sendJson(res, 500, { error: 'Internal server error.' });
     }
   });

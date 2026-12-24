@@ -32,6 +32,7 @@ test('setup.mjs writes 0600 .env from secret files, registers board, copies logo
   );
   fs.writeFileSync(secretFile, 're_super_secret_key_12345\n', { mode: 0o600 });
 
+  /** @type {string[]} */
   const ranScripts = [];
 
   try {

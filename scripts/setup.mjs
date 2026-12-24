@@ -17,10 +17,14 @@ import {
 } from '../src/discover.mjs';
 import { createT3Client } from '../src/t3.mjs';
 
+/** @typedef {import('../types/internal.d.ts').SetupArgs} SetupArgs */
+
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const defaultRootDir = path.resolve(__dirname, '..');
 
+/** @param {string[]} argv @returns {SetupArgs} */
 export function parseSetupArgs(argv) {
+  /** @type {SetupArgs & Record<string, string | boolean | undefined>} */
   const args = { installService: true, json: false };
   for (let i = 0; i < argv.length; i += 1) {
     const token = argv[i];
@@ -43,6 +47,7 @@ export function parseSetupArgs(argv) {
   return args;
 }
 
+/** @param {string | undefined} filePath @param {string} label */
 function readSecretFile(filePath, label) {
   if (!filePath) return '';
   const resolved = path.resolve(filePath);
@@ -56,6 +61,7 @@ function readSecretFile(filePath, label) {
   return value;
 }
 
+/** @param {unknown} value */
 function formatEnvValue(value) {
   const str = String(value ?? '')
     .replace(/[\r\n]+/g, ' ')
@@ -67,6 +73,7 @@ function formatEnvValue(value) {
   return str;
 }
 
+/** @param {Record<string, unknown>} entries */
 function serializeEnv(entries) {
   const orderedKeys = [
     'HOST',
@@ -112,6 +119,7 @@ function serializeEnv(entries) {
   return `${lines.join('\n')}\n`;
 }
 
+/** @param {string} filePath @param {string} content */
 function writeSecretFileAtomic(filePath, content) {
   const tmpPath = `${filePath}.tmp.${process.pid}`;
   fs.writeFileSync(tmpPath, content, { mode: 0o600 });

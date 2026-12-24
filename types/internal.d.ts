@@ -74,6 +74,14 @@ export interface SmtpSendParams {
   html: string;
 }
 
+export interface EmailContent {
+  subject: string;
+  title: string;
+  summary: string;
+  trelloUrl?: string;
+  actionLabel?: string;
+}
+
 export interface NotifierOptions {
   email?: EmailConfig;
   ownerName?: string;
@@ -111,7 +119,10 @@ export interface CfAccessVerifierOptions {
   teamDomain?: string;
   aud?: string;
   allowedEmails?: string[];
-  fetchImpl?: typeof fetch;
+  fetchImpl?: (
+    url: string,
+    init?: RequestInit
+  ) => Promise<Pick<Response, 'ok' | 'status' | 'json'>>;
   now?: () => number;
   cacheTtlMs?: number;
 }
@@ -128,6 +139,130 @@ export interface CoordinatorManagerOptions {
   cooldownMs?: number;
   now?: () => number;
   logger?: MinimalLogger;
+}
+
+export type RunPhase =
+  'idle' | 'starting' | 'checking' | 'working' | 'waiting_owner';
+
+export interface RunState {
+  target: TargetEntry;
+  phase: RunPhase;
+  startedAt: string | null;
+  lastCompletedAt: string | null;
+  lastDurationMs: number | null;
+  lastOutcome: string | null;
+  lastUpdatedAt: string | null;
+  cooldownUntil: number | null;
+  activeTaskCount: number;
+  watchedPrCount: number;
+  leaseLive: boolean;
+  hostOnline: boolean;
+  errorMessage: string | null;
+  _latestRunId: string | null;
+  _baselineRunId: string | null;
+  _sawRunStart: boolean;
+  _notifyOnFinish: boolean;
+  _settleCount: number;
+  _consecutiveErrors: number;
+  _triggerSentAtMs: number | null;
+  _startedBy: string | null;
+}
+
+export interface TargetView {
+  id: string;
+  name: string;
+  logoUrl: string | null;
+  description?: string;
+  trelloUrl: string;
+  phase: RunPhase;
+  busy: boolean;
+  startedAt: string | null;
+  lastCompletedAt: string | null;
+  lastDurationMs: number | null;
+  lastOutcome: string | null;
+  cooldownUntil: string | null;
+  activeTaskCount: number;
+  watchedPrCount: number;
+  hostOnline: boolean;
+  errorMessage: string | null;
+}
+
+export interface CardView {
+  mode: string;
+  phase: string;
+  tone: string;
+  pillLabel: string;
+  showFlow: boolean;
+  nodes?: string[];
+  segments?: string[];
+  cooldownSec?: number;
+  busy: boolean;
+  justFinished: boolean;
+}
+
+export interface ManagedBoard {
+  id: string;
+  name: string;
+  enabled: boolean;
+  ready: boolean;
+}
+
+export interface InstallPromptEvent extends Event {
+  prompt: () => Promise<unknown>;
+  userChoice: Promise<unknown>;
+}
+
+export interface ServerReply {
+  error?: string;
+  ownerName?: string;
+  isAdmin?: boolean;
+  canSignOut?: boolean;
+  notifications?: { enabled: boolean } | null;
+  targets?: TargetView[];
+  boards?: ManagedBoard[];
+  snapshot?: ServerReply;
+  target?: TargetView;
+}
+
+export interface PageState {
+  targets: TargetView[];
+  ownerName: string;
+  isAdmin: boolean;
+  manageBoards: ManagedBoard[];
+  manageLoading: boolean;
+  manageBusyIds: Set<string>;
+  lastRenderedSignature: string;
+  pendingStartIds: Set<string>;
+  justFinishedIds: Map<string, number>;
+  notifications: { enabled: boolean } | null;
+  deferredInstallPrompt: InstallPromptEvent | null;
+  eventSource: EventSource | null;
+  clockTimer: ReturnType<typeof setInterval> | null;
+}
+
+export interface ServiceWorkerScope {
+  skipWaiting: () => Promise<void>;
+  clients: { claim: () => Promise<void> };
+  addEventListener: (
+    type: 'install' | 'activate' | 'fetch',
+    listener: (event: {
+      request: Request;
+      waitUntil: (work: Promise<unknown>) => void;
+      respondWith: (response: Promise<Response>) => void;
+    }) => void
+  ) => void;
+}
+
+export interface ManagerEventData {
+  serverTime?: string;
+  targets?: TargetView[];
+  target?: TargetView;
+  snapshot?: ManagerEventData;
+}
+
+export interface ManagerEvent {
+  type: string;
+  data: ManagerEventData;
 }
 
 export type CoordinatorManager = ReturnType<typeof createCoordinatorManager>;

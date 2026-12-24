@@ -10,11 +10,14 @@ import { DEFAULT_MANUAL_PROMPT } from '../src/config.mjs';
 import { createNotifier } from '../src/notify.mjs';
 import { createAppServer } from '../src/server.mjs';
 import { createCoordinatorManager } from '../src/state.mjs';
+import { asRecord } from '../src/untrusted.mjs';
+import { idsIn, listen } from './helpers.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, '..');
 const publicDir = path.join(rootDir, 'public');
 
+/** @param {string | Buffer} buf */
 function base64Url(buf) {
   return Buffer.from(buf)
     .toString('base64')
@@ -23,11 +26,17 @@ function base64Url(buf) {
     .replace(/=+$/g, '');
 }
 
+/** @param {Record<string, unknown>} payload @param {crypto.KeyObject} privateKey @param {string} [kid] */
 function signTestJwt(payload, privateKey, kid = 'key-1') {
   const header = { alg: 'RS256', typ: 'JWT', kid };
   const input = `${base64Url(JSON.stringify(header))}.${base64Url(JSON.stringify(payload))}`;
   const sig = crypto.sign('RSA-SHA256', Buffer.from(input), privateKey);
   return `${input}.${base64Url(sig)}`;
+}
+
+/** @param {string} file */
+function savedIds(file) {
+  return idsIn(JSON.parse(fs.readFileSync(file, 'utf8')));
 }
 
 test('UI and Worker login assets contain zero gradients and zero inline style attrs (strict CSP)', () => {
@@ -242,9 +251,7 @@ test('HTTP server enforces CSRF, CF Access, rejects unknown targets, and hides i
     logger: { info() {}, error() {} },
   });
 
-  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const { port } = server.address();
-  const baseUrl = `http://127.0.0.1:${port}`;
+  const baseUrl = await listen(server);
 
   try {
     // /healthz works without auth
@@ -272,7 +279,7 @@ test('HTTP server enforces CSRF, CF Access, rejects unknown targets, and hides i
     assert.doesNotMatch(statusText, /secret-thread-id-999/);
     assert.doesNotMatch(statusText, /\/Users\/secret\/project-alpha/);
     assert.equal(statusRes.headers.get('x-frame-options'), 'DENY');
-    const statusJson = JSON.parse(statusText);
+    const statusJson = asRecord(JSON.parse(statusText));
     assert.equal(statusJson.isAdmin, false);
     assert.equal(statusJson.ownerName, 'Alex');
 
@@ -410,11 +417,9 @@ test('Owner-only /api/admin routes block non-admins, require CSRF, hot-reload bo
     logger: { info() {}, error() {} },
   });
 
-  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const { port } = server.address();
-  const baseUrl = `http://127.0.0.1:${port}`;
+  const baseUrl = await listen(server);
 
-  const workerHeaders = (email) => ({
+  const workerHeaders = (/** @type {string} */ email) => ({
     'x-origin-token': 'test-origin-secret',
     'x-authenticated-email': email,
   });
@@ -427,11 +432,10 @@ test('Owner-only /api/admin routes block non-admins, require CSRF, hot-reload bo
     assert.equal(noEmail.status, 401);
 
     // Colleague sees isAdmin=false and gets 403 on admin routes
-    const colleagueStatus = await (
-      await fetch(`${baseUrl}/api/status`, {
-        headers: workerHeaders('colleague@example.com'),
-      })
-    ).json();
+    const colleagueStatusRes = await fetch(`${baseUrl}/api/status`, {
+      headers: workerHeaders('colleague@example.com'),
+    });
+    const colleagueStatus = asRecord(await colleagueStatusRes.json());
     assert.equal(colleagueStatus.isAdmin, false);
 
     const colleagueDiscover = await fetch(`${baseUrl}/api/admin/discover`, {
@@ -451,11 +455,10 @@ test('Owner-only /api/admin routes block non-admins, require CSRF, hot-reload bo
     assert.equal(colleagueToggle.status, 403);
 
     // Owner sees isAdmin=true and discovers boards (without leaking projectPath/threadId)
-    const ownerStatus = await (
-      await fetch(`${baseUrl}/api/status`, {
-        headers: workerHeaders('owner@example.com'),
-      })
-    ).json();
+    const ownerStatusRes = await fetch(`${baseUrl}/api/status`, {
+      headers: workerHeaders('owner@example.com'),
+    });
+    const ownerStatus = asRecord(await ownerStatusRes.json());
     assert.equal(ownerStatus.isAdmin, true);
 
     const discoverRes = await fetch(`${baseUrl}/api/admin/discover`, {
@@ -468,8 +471,8 @@ test('Owner-only /api/admin routes block non-admins, require CSRF, hot-reload bo
       discoverText,
       new RegExp(tmpDir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
     );
-    const discoverJson = JSON.parse(discoverText);
-    assert.equal(discoverJson.boards.length, 2);
+    const discoverJson = asRecord(JSON.parse(discoverText));
+    assert.equal(idsIn(discoverJson.boards).length, 2);
 
     // Missing CSRF header on admin POST -> 403
     const missingCsrf = await fetch(`${baseUrl}/api/admin/targets`, {
@@ -493,12 +496,12 @@ test('Owner-only /api/admin routes block non-admins, require CSRF, hot-reload bo
       body: JSON.stringify({ id: 'project-beta', action: 'enable' }),
     });
     assert.equal(enableRes.status, 200);
-    const enableBody = await enableRes.json();
-    assert.deepEqual(
-      enableBody.snapshot.targets.map((t) => t.id),
-      ['project-alpha', 'project-beta']
-    );
-    const savedOnDisk = JSON.parse(fs.readFileSync(targetsFile, 'utf8'));
+    const enableBody = asRecord(await enableRes.json());
+    assert.deepEqual(idsIn(asRecord(enableBody.snapshot).targets), [
+      'project-alpha',
+      'project-beta',
+    ]);
+    const savedOnDisk = savedIds(targetsFile);
     assert.equal(savedOnDisk.length, 2);
 
     // Start project-alpha, then attempt to disable it -> 409 AND targets.json unchanged on disk!
@@ -524,7 +527,7 @@ test('Owner-only /api/admin routes block non-admins, require CSRF, hot-reload bo
       body: JSON.stringify({ id: 'project-alpha', action: 'disable' }),
     });
     assert.equal(disableBusy.status, 409);
-    const diskStillHasBoth = JSON.parse(fs.readFileSync(targetsFile, 'utf8'));
+    const diskStillHasBoth = savedIds(targetsFile);
     assert.equal(diskStillHasBoth.length, 2);
 
     // Disable idle project-beta -> 200
@@ -538,11 +541,8 @@ test('Owner-only /api/admin routes block non-admins, require CSRF, hot-reload bo
       body: JSON.stringify({ id: 'project-beta', action: 'disable' }),
     });
     assert.equal(disableIdle.status, 200);
-    const diskAfterDisable = JSON.parse(fs.readFileSync(targetsFile, 'utf8'));
-    assert.deepEqual(
-      diskAfterDisable.map((t) => t.id),
-      ['project-alpha']
-    );
+    const diskAfterDisable = savedIds(targetsFile);
+    assert.deepEqual(diskAfterDisable, ['project-alpha']);
   } finally {
     manager.stop();
     await new Promise((resolve) => server.close(resolve));

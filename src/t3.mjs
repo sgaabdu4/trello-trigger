@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import { asRecord } from './untrusted.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -49,9 +50,9 @@ export function readCoordinatorLease(
 
   const leasePath = path.join(gitDir, 'trello-coordinator', 'lease');
   try {
-    const raw = JSON.parse(fs.readFileSync(leasePath, 'utf8'));
-    const runId = typeof raw?.runId === 'string' ? raw.runId : null;
-    const startedAt = typeof raw?.startedAt === 'string' ? raw.startedAt : null;
+    const raw = asRecord(JSON.parse(fs.readFileSync(leasePath, 'utf8')));
+    const runId = typeof raw.runId === 'string' ? raw.runId : null;
+    const startedAt = typeof raw.startedAt === 'string' ? raw.startedAt : null;
     if (!runId || !startedAt) {
       return { live: false, runId: null, startedAt: null };
     }
@@ -145,8 +146,9 @@ export function createT3Client({
         target.threadId,
       ]);
       const parsed = JSON.parse(stdout);
-      const thread = parsed?.thread || parsed;
-      if (!thread || thread.threadId !== target.threadId) {
+      /** @type {import('../types/internal.d.ts').ThreadSummary} */
+      const thread = asRecord(asRecord(parsed).thread || parsed);
+      if (thread.threadId !== target.threadId) {
         throw new Error(`Coordinator thread not found for "${target.id}".`);
       }
       const lease = readLeaseImpl(
@@ -165,18 +167,20 @@ export function createT3Client({
           15000
         );
         const parsed = JSON.parse(stdout);
-        return Array.isArray(parsed)
+        const threads = Array.isArray(parsed)
           ? parsed
-          : Array.isArray(parsed?.threads)
-            ? parsed.threads
-            : [];
+          : asRecord(parsed).threads;
+        return Array.isArray(threads)
+          ? threads.filter(Boolean).map(asRecord)
+          : [];
       } catch {
         return [];
       }
     },
 
-    /** @param {{ threadId: string, prompt: string }} target */
+    /** @param {{ id: string, threadId: string, prompt?: string }} target */
     async triggerTarget(target) {
+      if (!target.prompt) throw new Error('The coordinator prompt is missing.');
       await runT3(['thread', 'send', target.threadId, target.prompt]);
     },
   };

@@ -86,13 +86,18 @@ async function verifySession(cookieValue, secret) {
     );
     const nowSec = Math.floor(Date.now() / 1000);
     if (
-      !payload?.email ||
+      typeof payload !== 'object' ||
+      payload === null ||
+      !('email' in payload) ||
+      typeof payload.email !== 'string' ||
+      !payload.email ||
+      !('exp' in payload) ||
       typeof payload.exp !== 'number' ||
       payload.exp <= nowSec
     ) {
       return null;
     }
-    return payload;
+    return { email: payload.email };
   } catch {
     return null;
   }

@@ -134,6 +134,19 @@ test('public/app.js hydrates boot state, renders cards across phases, and handle
     close() {}
   }
 
+  class FakeElement {
+    closest() {
+      return {
+        disabled: false,
+        dataset: {
+          action: 'toggle-board',
+          boardId: 'gamma',
+          enabled: 'false',
+        },
+      };
+    }
+  }
+
   /** @type {Array<{ url: string, method: string, body: string | null }>} */
   const fetchCalls = [];
   const prevSetTimeout = globalThis.setTimeout;
@@ -159,6 +172,7 @@ test('public/app.js hydrates boot state, renders cards across phases, and handle
       }
     ),
     setGlobalProp('document', fakeDoc),
+    setGlobalProp('Element', FakeElement),
     setGlobalProp('window', {
       addEventListener() {},
       location: { href: '/' },
@@ -255,12 +269,7 @@ test('public/app.js hydrates boot state, renders cards across phases, and handle
     assert.match(getEl(elements, 'manage-list').innerHTML, /Project Gamma/);
 
     await getEl(elements, 'manage-list').trigger('click', {
-      target: {
-        closest: () => ({
-          disabled: false,
-          dataset: { boardId: 'gamma', enabled: 'false' },
-        }),
-      },
+      target: new FakeElement(),
     });
     await new Promise((r) => prevSetTimeout(r, 10));
     assert.match(gridEl.innerHTML, /Waiting on Alex/);
