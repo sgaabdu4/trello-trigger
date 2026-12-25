@@ -16,12 +16,28 @@ from real_clock import (
     masked_text,
     ui_test,
 )
-from source_scan import blank_spans, line_starts, newline_offsets, scan
+from source_scan import blank_spans, line_starts, newline_offsets, scanned_spans
 
 POSITIONAL_TAIL = "use a role and accessible name, a label or a data attribute"
 SELECTOR_KEYWORDS = frozenset({"selector"})
-UI_ONLY_CALLS = frozenset({"closest", "matches", "find"})
-FIRST_ARG_CALLS = frozenset({"click", "hover", "evaluate"})
+UI_ONLY_CALLS = frozenset({"closest", "matches", "find", "contains"})
+FIRST_ARG_CALLS = frozenset(
+    ("click", "hover", "evaluate", "contains", "$", "$$", "$eval", "$$eval", "$x")
+)
+NEW_CALLS = frozenset(
+    ("contains", "$", "$$", "$eval", "$$eval", "$x", "waitForXPath", "xpath object")
+    + ("find_element_by_xpath", "find_elements_by_xpath")
+)
+SELECTOR_MODES = {
+    "className": "class",
+    "xpath": "xpath",
+    "evaluate": "xpath",
+    "$x": "xpath",
+    "xpath object": "xpath",
+    "waitForXPath": "xpath",
+    "find_element_by_xpath": "xpath",
+    "find_elements_by_xpath": "xpath",
+}
 FIND_ELEMENT_CALLS = frozenset(
     {"find_element", "find_elements", "findElement", "findElements"}
 )
@@ -34,6 +50,8 @@ PY_SELECTOR_METHODS = frozenset(
         "wait_for_selector",
         "find_element",
         "find_elements",
+        "find_element_by_xpath",
+        "find_elements_by_xpath",
         "click",
         "hover",
     }
@@ -55,24 +73,50 @@ SKIPPED_PY_TOKENS = frozenset(
     {tokenize.NL, tokenize.NEWLINE, tokenize.COMMENT, tokenize.INDENT, tokenize.DEDENT}
 )
 NTH_SELECTOR = re.compile(r":(nth-child|nth-of-type)\s*\([^)]*\)?")
-XPATH_HEAD = re.compile(r"^\s*(?:\(\s*)?(?:xpath=|(?<!:)\.?//[A-Za-z_*][\w:-]*)")
+XPATH_HEAD = re.compile(
+    r"^\s*(?:\(\s*)?(?:xpath[=/]|(?<!:)\.?//[A-Za-z_*][\w:-]*)|.*::-p-xpath\("
+)
 NUMERIC_PREDICATE = re.compile(r"\[\s*(?:\d+|last\s*\(\s*\))\s*\]")
 HASHED_CSS_MODULE = re.compile(
     r"\.[A-Za-z][A-Za-z0-9-]*(?:_[A-Za-z0-9-]+)+___?(?:[A-Za-z0-9_]|-(?!-)){5,}(?![A-Za-z0-9_-])"
     r"|\._[A-Za-z](?:[A-Za-z0-9-]|_(?!_))*_[A-Za-z0-9]{5,}_\d+(?![A-Za-z0-9_-])"
 )
+HASH_MARK = re.compile(r"[A-Z0-9]")
+XPATH_OBJECT = re.compile(
+    r"\s*(?=\{)(?:\{\s*(['\"]?)xpath\1\s*:|\{[^{}]*?\busing['\"]?\s*:\s*(['\"`])xpath\2)"
+)
 QUOTED_VALUE = re.compile(r"'(?:\\.|[^'\\])*'|\"(?:\\.|[^\"\\])*\"")
 CY_CALL = re.compile(r"\bcy\s*\.")
+# A statement that surely brings a value of WebdriverIO into the file.
+WDIO_NAMES = ("webdriverio", "@wdio/globals")
+WDIO_IMPORT = re.compile(
+    r"(?<![\w$.])(?:import\s++(?!type\b)(?P<names>(?:(?!\bimport\b)[\w$*{},\s])+?)\s*from"
+    r"|(?:const|let|var)\s+(?:[A-Za-z_]\w*|\{[\w$:,\s]*\})\s*=\s*(?:await\s+import|require)\s*\()"
+    r"\s*(['\"])(?:webdriverio|@wdio/globals)\2"
+)
+IMPORTED_VALUE = re.compile(r"\s*[\w$*]|.*?[{,]\s*(?!type\s+[\w$])[\w$*]", re.DOTALL)
+# The file has a dollar of another library, or a dollar name that is no plain call: it binds it, hands it on or uses a member of it.
+OTHER_DOLLAR = re.compile(
+    r"\bfunction\s*\*?\s*\$\$?\s*\(|(?<![\w$.])\$\$?(?![\w${/])(?!\s*[(<])"
+)
+OTHER_LIBRARY = re.compile(r"jquery|cheerio", re.IGNORECASE)
+PAGE_SCRIPT = re.compile(
+    r"\.\s*(?:execute(?:Async)?|addInitScript|evaluate\w*)\s*(?:\?\.\s*)?(?=[<(])"
+)
+WRITTEN_IN_PLACE = re.compile(r"\s*(?:async\b|function\b|\(|[\w$]+\s*=>|['\"`])")
 MOUSE_CLICK = re.compile(r"\bmouse\s*\.\s*click\s*\(")
 TAP_AT_OFFSET = re.compile(r"\.\s*tapAt\s*\(\s*(?:const\s+)?Offset\s*\(")
 SELECTOR_CALL = re.compile(
     r"(?:\b(?P<by>By)\s*\.\s*(?P<by_method>css|xpath|className)"
-    r"|\bcy\s*\.\s*(?P<cy_method>get)"
+    r"|\bcy\s*\.\s*(?P<cy_method>get|xpath)"
+    r"|\b(?:cy|Cypress|\w*[pP]age|\w*[bB]rowser|\w*[fF]rame)\s*\??\.\s*"
+    r"(?P<dollar>\$x|\$\$?(?:eval)?)"
+    r"|(?<![\w$])(?<![^.]\.)(?P<bare>\$\$?)"
     r"|\b(?P<doc>document)\s*\.\s*(?P<doc_method>evaluate)"
     r"|\.\s*(?P<method>locator|frameLocator|frame_locator"
-    r"|querySelector(?:All)?|query_selector(?:_all)?|waitForSelector"
+    r"|querySelector(?:All)?|query_selector(?:_all)?|waitForSelector|waitForXPath"
     r"|wait_for_selector|find_elements?|findElements?"
-    r"|closest|matches|find|click|hover))(?:\s*<[^<>()\n]+>)?\s*\("
+    r"|closest|matches|find|contains|click|hover))(?:\s*<[^<>()\n]+>)?\s*\("
 )
 
 
@@ -314,7 +358,9 @@ def _python_hits(
         args = _python_call_args(text, tokens, index, starts)
         for offset, literal, is_raw, mode in _selected_strings(method, args):
             hits.extend(
-                _literal_selector_hits(comment_blanked, literal, offset, is_raw, mode)
+                _literal_selector_hits(
+                    comment_blanked, literal, offset, is_raw, mode, method in NEW_CALLS
+                )
             )
     return hits
 
@@ -374,7 +420,7 @@ def _slash_call_args(
     state = (0, 0, -1, -1)
     raw_template = False
     cursor = 0
-    for comment, start, close, _ in scan(body, suffix):
+    for comment, start, close, _ in scanned_spans(body, suffix):
         depth, template_depth, arg_start, arg_end = _scan_slash_gap(
             text, body, base, (cursor, start), state, chunks, found
         )
@@ -432,7 +478,9 @@ def _first_arg_strings(
         )
         if named and named.string:
             return [(*named.string, "default")]
-    mode = "xpath" if call_name == "evaluate" else "default"
+    if call_name == "contains" and (len(args) < 2 or args[1].raw.startswith("{")):
+        return []
+    mode = SELECTOR_MODES.get(call_name, "default")
     return [(*args[0].string, mode)] if args[0].string and not args[0].keyword else []
 
 
@@ -445,7 +493,7 @@ def _selected_strings(
         return _first_arg_strings(call_name, args)
     if call_name in FIND_ELEMENT_CALLS:
         return _find_element_strings(args)
-    mode = {"className": "class", "xpath": "xpath"}.get(call_name, "default")
+    mode = SELECTOR_MODES.get(call_name, "default")
     return [
         (*arg.string, mode)
         for arg in args
@@ -468,6 +516,7 @@ def _literal_selector_hits(
     offset: int,
     is_raw: bool = False,
     mode: str = "default",
+    new_call: bool = False,
 ) -> list[tuple[int, str]]:
     decoded = literal
     offsets: list[int] = []
@@ -510,6 +559,7 @@ def _literal_selector_hits(
                 "hashed CSS-module class",
             )
             for match in HASHED_CSS_MODULE.finditer(segment)
+            if not new_call or HASH_MARK.search(match[0].split("__", 1)[-1])
         )
     return found
 
@@ -520,10 +570,48 @@ def _slash_call_name(kind: str, call: re.Match[str], is_ui: bool) -> str | None:
     if kind != "javascript":
         method = call["method"]
         return method if method and method not in UI_ONLY_CALLS else None
-    if call["cy_method"]:
-        return call["cy_method"]
+    if named := call["cy_method"] or call["dollar"] or call["bare"]:
+        return named
     method = call["method"]
     return None if method in UI_ONLY_CALLS and not is_ui else method
+
+
+def _wdio_dollar(
+    context: _SlashContext, spans: list[tuple[int, int, bool]]
+) -> list[tuple[int, int]] | None:
+    """The scripts of the page, in which a bare dollar is not WebdriverIO's; None when no bare dollar of the file surely is, because the file imports no value of WebdriverIO, can have the name from elsewhere or hands a function of its own to the page."""
+    text, masked = context.comment_blanked, context.masked
+    if not any(name in text for name in WDIO_NAMES) or OTHER_LIBRARY.search(text):
+        return None
+    own = [
+        found.span()
+        for found in WDIO_IMPORT.finditer(text)
+        if not covered(spans, found.start(), False)
+        and (found["names"] is None or IMPORTED_VALUE.match(found["names"]))
+    ]
+    if not own or any(
+        not covered(spans, name.start(), False)
+        and not any(start <= name.start() < end for start, end in own)
+        for name in OTHER_DOLLAR.finditer(text)
+    ):
+        return None
+    scripts: list[tuple[int, int]] = []
+    for script in PAGE_SCRIPT.finditer(masked):
+        opened = _after_type_arguments(masked, script.end())
+        if opened is None or not WRITTEN_IN_PLACE.match(text, opened + 1):
+            return None
+        scripts.append((opened, closing(masked, opened)))
+    return scripts
+
+
+def _after_type_arguments(masked: str, start: int) -> int | None:
+    """Where the bracket of a call opens whose type arguments, if any, start at an offset; None when it is no call."""
+    depth = 0
+    for at in range(start, len(masked)):
+        depth += (masked[at] == "<") - (masked[at] == ">" and masked[at - 1] != "=")
+        if not depth and masked[at] != ">" and not masked[at].isspace():
+            return at if masked[at] == "(" else None
+    return None
 
 
 def _slash_selector_hits(
@@ -534,18 +622,34 @@ def _slash_selector_hits(
     is_ui: bool,
 ) -> list[tuple[int, str]]:
     hits: list[tuple[int, str]] = []
+    scripts = _wdio_dollar(context, spans)
     for call in SELECTOR_CALL.finditer(context.text):
+        if call["bare"] and (
+            scripts is None or any(start < call.start() < end for start, end in scripts)
+        ):
+            continue
         if covered(spans, call.start(), False):
             continue
         call_name = _slash_call_name(kind, call, is_ui)
         if call_name is None:
             continue
-        args = _slash_call_args(suffix, context.text, context.masked, call.end() - 1)
+        opened = call.end() - 1
+        if call_name in FIND_ELEMENT_CALLS and (
+            strategy := XPATH_OBJECT.match(context.text, call.end())
+        ):
+            call_name = "xpath object"
+            opened = context.text.index("{", strategy.start())
+        args = _slash_call_args(suffix, context.text, context.masked, opened)
         hits.extend(
             hit
             for offset, literal, is_raw, mode in _selected_strings(call_name, args)
             for hit in _literal_selector_hits(
-                context.comment_blanked, literal, offset, is_raw, mode
+                context.comment_blanked,
+                literal,
+                offset,
+                is_raw,
+                mode,
+                call_name in NEW_CALLS,
             )
         )
     return hits

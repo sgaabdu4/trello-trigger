@@ -32,6 +32,9 @@ SCRIPT_SUFFIXES = (".tsx", ".jsx", ".js", ".dart")
 QUICK = re.compile(
     r"[Ll]oading|[Pp]ending|Suspense|#await|ConnectionState|Skeleton|Shimmer|animate-pulse"
 )
+QUICK_WORDS = ("oading", "ending", "Suspense", "#await", "ConnectionState") + (
+    ("Skeleton", "Shimmer", "animate-pulse")
+)
 TEXT_QUICK = re.compile(r"[\"'`>]\s*Loading\b|[Ll]oading(?:\.\.\.|…|&hellip;)")
 SKELETON_MARK = re.compile(r"[Ss]keleton|[Ss]himmer|animate-pulse")
 TAG = re.compile(r"<([A-Za-z][\w.-]*)")
@@ -73,7 +76,6 @@ DART_WIDGET = re.compile(r"(?:return\s+)?(?:const\s+)?(?!Async[A-Z])[A-Z]")
 NOTHING = frozenset(("null", "undefined", "false", "<></>"))
 WEB_BUTTON = re.compile(r"<(button|(?:[A-Z][\w$.]*)?Button)\b")
 DART_BUTTON = re.compile(r"\b(?:[A-Z]\w*)?Button(?:\.\w+)?\s*\(")
-TAG_END = re.compile(r"(?:[^>{]|\{[^{}]*\})*?(/?)>")
 BUTTON_REACH = 800
 CONDITION_REACH = 400
 VUE_BRANCH = re.compile(
@@ -242,10 +244,11 @@ def in_button(bare: str, start: int, dart: bool) -> bool:
             for hit in DART_BUTTON.finditer(bare, reach, start)
         )
     for hit in WEB_BUTTON.finditer(bare, reach, start):
-        tag = TAG_END.match(bare, hit.end())
-        if tag is None:
+        close = expression_end(bare, hit.end(), ">")
+        if not bare.startswith(">", close):
             continue
-        end = tag.end() if tag[1] else closing_tag(bare, hit[1], tag.end())
+        shut = bare.startswith("/", close - 1)
+        end = close + 1 if shut else closing_tag(bare, hit[1], close + 1)
         if end > start:
             return True
     return False
@@ -477,6 +480,8 @@ def definitions(name: str, text: str, every: bool) -> list[tuple[int, str]]:
         pattern = DART_DEFINITION
     else:
         pattern = WEB_DEFINITION if every else WEB_EXPORT
+        if not every and "export" not in text:
+            return []
     return [(hit.start(), hit[1]) for hit in pattern.finditer(text)]
 
 
@@ -570,6 +575,8 @@ def frame_findings(name: str, code: str, bare: str) -> list[str]:
 def file_findings(name: str, parts: Parts) -> list[str]:
     code = parts.texts[name]
     route_fallback = bool(NEXT_LOADING.search(name))
+    if not route_fallback and not any(word in code for word in QUICK_WORDS):
+        return []
     if not route_fallback and not QUICK.search(code):
         return []
     found = text_findings(name, blanked(code)) if TEXT_QUICK.search(code) else []
@@ -590,6 +597,54 @@ def file_findings(name: str, parts: Parts) -> list[str]:
                 f"{name}:{line}: a loading branch that hides the static frame; {FRAME_STEP}"
             )
     return found + frame_findings(name, code, bare)
+
+
+def skeleton_parts(name: str, text: str) -> set[str]:
+    """The skeleton parts that other files can use from this one."""
+    from ui_exports import EXPORT_LIST
+
+    parts = {part for _, part in definitions(name, text, every=False)}
+    if not name.endswith((".dart", ".vue", ".svelte")):
+        for listed in EXPORT_LIST.findall(text):
+            parts |= set(NAME.findall(listed))
+        parts |= set(DEFAULT_EXPORT.findall(text))
+    return {part for part in parts if "skeleton" in part.lower()}
+
+
+def shared_skeleton(texts: dict[str, str]) -> tuple[str, str] | None:
+    """The skeleton part that other UI files use, with its file: `Skeleton` first, then the one that the most files use."""
+    code = {
+        name: text
+        for name, text in texts.items()
+        if name.endswith((*MARKUP_SUFFIXES, ".dart"))
+        and not is_test_path(PurePosixPath(name))
+    }
+    owners: dict[str, str] = {}
+    for name in sorted(code):
+        for part in skeleton_parts(name, code[name]):
+            owners.setdefault(part, name)
+    ranked: list[tuple[bool, int, str, str]] = []
+    for part, owner in owners.items():
+        used = sum(
+            name != owner
+            and part in text
+            and re.search(rf"\b{re.escape(part)}\b", text) is not None
+            for name, text in code.items()
+        )
+        if used:
+            ranked.append((part != "Skeleton", -used, part, owner))
+    return min(ranked)[2:] if ranked else None
+
+
+def skeleton_note(texts: dict[str, str], found: list[str]) -> str:
+    """The words that follow the header of the UI findings and name the shared skeleton part; no finding line changes, so recorded findings stay old."""
+    marks = (TEXT_STEP, SKELETON_STEP, FRAME_STEP)
+    if not any(mark in hit for hit in found for mark in marks):
+        return ""
+    shared = shared_skeleton(texts)
+    if shared is None:
+        return ""
+    return f" The project's shared skeleton part is `{shared[0]}` in {shared[1]}."
 
 
 def loading_findings(

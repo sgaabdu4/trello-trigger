@@ -19,9 +19,10 @@ from challenge import (
     store,
     unanswered_findings,
 )
-from change_size import _is_dependency_file, _is_protected, configured_packages
+from change_size import _is_protected, configured_packages
 from dependency_graph import impact_inputs, owner_language
 from plans import default_branch_point, is_documentation, is_plan_path
+from project_files import _is_dependency_file
 from rule_files import is_rule_file
 
 if TYPE_CHECKING:
@@ -37,10 +38,12 @@ REVIEW_INPUTS = frozenset(
         "docs/requirements.md",
         ".agents/models.json",
         ".hooks/challenge.py",
+        ".hooks/challenge_away.py",
         ".hooks/challenge_bundle.py",
         ".hooks/challenge_carry.py",
         ".hooks/challenge_host.py",
         ".hooks/challenge_label.py",
+        ".hooks/challenge_memory.py",
         ".hooks/challenge_quiet.py",
         ".hooks/challenge_tree.py",
         ".hooks/models.py",

@@ -8,6 +8,7 @@ from pathlib import Path, PurePosixPath
 from typing import NamedTuple
 
 from local_stack_layout import LOCAL_FILE, SCRIPT
+from project_files import name_path
 
 START = f"sh {SCRIPT}"
 CI_RUN = f"{START} e2e"
@@ -49,6 +50,7 @@ PINNED_IMAGE = re.compile(r"@sha256:[0-9a-f]{64}$|:[^/:@]*\d[^/:@]*$")
 FIXED_NAME = re.compile(
     r"(?m)^(?:  [^\s#][^\n]*:\n(?:    [^\n]*\n)*?    name:[ \t]*\S|\s+container_name:[ \t]*\S)"
 )
+TRAEFIK_NETWORK = "traefik.docker.network"
 STOP_MODE = "= stop"
 CI_FILE = re.compile(r"^(?:\.github/workflows/[^/]+|\.gitlab/.+)\.ya?ml$")
 E2E_SCRIPTS = ("test:e2e", "e2e")
@@ -58,6 +60,8 @@ KEEP_TITLE = "Keep the E2E recording of a failed run"
 NO_RECORDING = f"runs `{CI_RUN}` but keeps no recording when it fails"
 GITLAB_FIX = "give the job `artifacts:` with `when: on_failure` and `paths: [{folder}]` (the suite's output folder)"
 SHELL_CHARACTERS = frozenset(";&|<>()`$\\")
+BEFORE_COMMAND = frozenset({"", "\\n", *" \t\n;&|([,/\"'`"})
+AFTER_COMMAND = frozenset({"", *" \t\n;&|)]},<>/\\\"'`"})
 TRACE_FLAGS = f" --trace=retain-on-failure --output={OUTPUT}"
 FLUTTER_REPORT = f"--file-reporter=json:{OUTPUT}/e2e.json"
 FAILURE_CONDITIONS = ("failure()", "always()", "!cancelled()")
@@ -81,7 +85,7 @@ def project_backends(names: list[str]) -> list[str]:
 
     found: set[str] = set()
     for name in names:
-        path = PurePosixPath(name)
+        path = name_path(name)
         if path.name not in APPWRITE_CONFIGS | SUPABASE_CONFIGS:
             continue
         if TOOL_FOLDERS & set(path.parts) or nonproduction_source(Path(name)):
@@ -97,6 +101,21 @@ def code_lines(text: str) -> str:
     return "\n".join(
         line for line in text.splitlines() if not line.lstrip().startswith("#")
     )
+
+
+def runs_command(text: str, command: str) -> bool:
+    """An uncommented line of the CI text holds the command as a whole command, so `test:e2e:smoke` is not `test:e2e`; `bash` counts as `sh`."""
+    code = code_lines(text)
+    at = code.find(command)
+    while at >= 0:
+        start, end = at, at + len(command)
+        if command.startswith("sh ") and code[:at].endswith("ba"):
+            start -= 2
+        before = {code[max(start - size, 0) : start] for size in (1, 2)}
+        if before & BEFORE_COMMAND and code[end : end + 1] in AFTER_COMMAND:
+            return True
+        at = code.find(command, at + 1)
+    return False
 
 
 def _package_pin(texts: dict[str, str], package: str) -> bool:
@@ -125,6 +144,53 @@ def _pinned(backend: str, script: str, texts: dict[str, str]) -> bool:
     )
 
 
+def _named_networks(code: str) -> set[str]:
+    """The Docker names of the networks that keep one name for each checkout: `external: true`, or a `name:` of their own."""
+    networks: list[dict[str, str]] = []
+    inside, depth = False, 0
+    for line in code.splitlines():
+        text = line.strip()
+        indent = len(line) - len(line.lstrip())
+        if not text:
+            continue
+        if not indent:
+            inside, depth = text.split()[0] == "networks:", 0
+            continue
+        if not inside:
+            continue
+        depth = depth or indent
+        pairs = [text]
+        if indent == depth:
+            key, _, flow = text.partition(":")
+            networks.append({"key": key.strip("\"'")})
+            pairs = flow.strip(" {}").split(",")
+        for pair in pairs:
+            key, _, value = pair.partition(":")
+            networks[-1][key.strip()] = value.split(" #")[0].strip(" }\"'")
+    return {
+        network.get("name", network["key"])
+        for network in networks
+        if "name" in network or network.get("external", "").lower() == "true"
+    }
+
+
+def _fixed_label_networks(code: str) -> list[str]:
+    """The fixed values of the `traefik.docker.network` labels, in list or map form, but not of a network that is external or has a `name:`."""
+    if TRAEFIK_NETWORK not in code:
+        return []
+    values: list[str] = []
+    for line in code.splitlines():
+        label = line.strip().removeprefix("- ").lstrip(" \"'")
+        if not label.startswith(TRAEFIK_NETWORK):
+            continue
+        rest = label.removeprefix(TRAEFIK_NETWORK).lstrip("\"' ")
+        value = (rest[1:].split() or [""])[0].strip("\"',")
+        if rest[:1] in {"=", ":"} and value[:1] not in {"", "#"} and "$" not in value:
+            values.append(value)
+    named = _named_networks(code)
+    return [value for value in dict.fromkeys(values) if value not in named]
+
+
 def _compose_findings(script: str, texts: dict[str, str]) -> list[str]:
     files = list(dict.fromkeys(COMPOSE_FILE.findall(script)))
     if not files:
@@ -139,15 +205,20 @@ def _compose_findings(script: str, texts: dict[str, str]) -> list[str]:
                 f"{SCRIPT}:1 starts {name}, which the project does not track"
             )
             continue
+        code = code_lines(compose)
         findings.extend(
             f"{SCRIPT}:1 starts {name}, whose image {image} has no pinned version"
-            for image in IMAGE.findall(code_lines(compose))
+            for image in IMAGE.findall(code)
             if not PINNED_IMAGE.search(image) or image.endswith(":latest")
         )
-        if FIXED_NAME.search(code_lines(compose)):
+        if FIXED_NAME.search(code):
             findings.append(
                 f"{name}:1 fixes a container, network or volume name; remove `container_name:` and fixed `name:` lines so each checkout's stack gets its own names"
             )
+        findings.extend(
+            f"{name}:1 sets the label `{TRAEFIK_NETWORK}` to the fixed name `{value}`, but each checkout's stack names its own networks; write `${{COMPOSE_PROJECT_NAME}}_<network>`, where `<network>` is the network's key under `networks:`"
+            for value in _fixed_label_networks(code)
+        )
     return findings
 
 
@@ -330,7 +401,7 @@ def runs_local_e2e(names: list[str], texts: dict[str, str], line: str = CI_RUN) 
     """A CI file of either forge holds an uncommented line that runs the local stack's E2E mode (or `line`)."""
     return any(
         (name == ".gitlab-ci.yml" or CI_FILE.match(name))
-        and line in code_lines(texts.get(name, ""))
+        and runs_command(texts.get(name, ""), line)
         for name in names
     )
 
@@ -424,7 +495,7 @@ def _github_recording(name: str, text: str, folder: str) -> list[str]:
         runs = [
             index
             for index, step in enumerate(steps, 1)
-            if isinstance(step, dict) and CI_RUN in code_lines(str(step.get("run", "")))
+            if isinstance(step, dict) and runs_command(str(step.get("run", "")), CI_RUN)
         ]
         if not runs:
             continue
@@ -476,7 +547,7 @@ def _gitlab_recording(name: str, text: str, folder: str) -> list[str]:
         script = gitlab_script(
             effective(job, default, "before_script"), job.get("script")
         )
-        if CI_RUN not in code_lines(script):
+        if not runs_command(script, CI_RUN):
             continue
         where = f"{name}:{key_line(text, job_name)} job {job_name}"
         if reads := gitlab_job_reads(data, job, default):
@@ -641,7 +712,7 @@ def recording_findings(names: list[str], texts: dict[str, str]) -> list[str]:
     )
     for name in names:
         text = texts.get(name, "")
-        if not ci_file(name) or CI_RUN not in code_lines(text):
+        if not ci_file(name) or not runs_command(text, CI_RUN):
             continue
         gitlab = name == ".gitlab-ci.yml" or name.startswith(".gitlab/")
         findings.extend(

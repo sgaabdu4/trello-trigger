@@ -4,7 +4,6 @@ Installed agent skills under .agents/ are vendored tooling and are not checked.
 """
 
 import codecs
-import io
 import os
 import re
 import subprocess
@@ -13,16 +12,19 @@ from collections.abc import Callable
 from pathlib import Path, PurePosixPath
 
 from gate_config import ALL_ZERO_OBJECT_ID, changed_files, initial_point
-from generated_marks import generated_sources
+from generated_marks import RECORD, generated_sources, record_skip
 from plans import _is_test as is_test_path
-from plans import default_branch_point, design_edit_refusals
-from project_files import GIT_LISTING, UNOWNED, instruction_lint
+from plans import default_branch_point
+from project_files import GIT_LISTING, UNOWNED, instruction_lint, left_out
 from source_scan import (
     HASH,
     JAVASCRIPT,
     SLASH,
     comment_spans,
+    has_home_root,
+    home_diff_headers,
     literal_free_lines,
+    python_marks,
     shell_code,
     string_end,
 )
@@ -119,16 +121,14 @@ NEUTRAL = re.compile(
 
 def python_comment_lines(text: str, trailing: bool = False) -> dict[int, str] | None:
     """Full-line comments by tokenizer, so `#` inside strings is not a comment; trailing adds comments after code."""
-    try:
-        tokens = tokenize.generate_tokens(io.StringIO(text).readline)
-        return {
-            token.start[0]: token.string
-            for token in tokens
-            if token.type == tokenize.COMMENT
-            and (trailing or token.line.strip().startswith("#"))
-        }
-    except (tokenize.TokenError, SyntaxError):
+    marks, whole = python_marks(text)
+    if not whole:
         return None
+    return {
+        mark.line: mark.string
+        for mark in marks
+        if mark.kind == tokenize.COMMENT and (trailing or mark.alone)
+    }
 
 
 ARITHMETIC = re.compile(r"\$?\(\(.*?\)\)")
@@ -194,19 +194,17 @@ def comment_map(path: Path, text: str, trailing: bool = False) -> dict[int, str]
 def comment_blocks(path: Path, text: str | None = None) -> list[tuple[int, int, int]]:
     """(first narration line, narration lines, last line) of each block with more than one."""
     text = path.read_text(errors="replace") if text is None else text
-    lines = text.splitlines()
     comments = comment_map(path, text)
     blocks: list[tuple[int, int, int]] = []
     start, length, last = 0, 0, 0
-    for number in range(1, len(lines) + 2):
-        if number in comments:
-            if not NEUTRAL.search(comments[number].strip()):
-                start, length = (start, length + 1) if length else (number, 1)
-            last = number if length else last
-            continue
-        if length > 1:
-            blocks.append((start, length, last))
-        length = 0
+    for number in sorted(comments):
+        if not NEUTRAL.search(comments[number].strip()):
+            start, length = (start, length + 1) if length else (number, 1)
+        last = number if length else last
+        if number + 1 not in comments:
+            if length > 1 and number <= len(text.splitlines()):
+                blocks.append((start, length, last))
+            length = 0
     return blocks
 
 
@@ -293,11 +291,23 @@ TEST_OFF = {
     ".dart": r"\b(skip|solo):(?=\s*(?!false\b)\S)",
     **dict.fromkeys(JAVASCRIPT, r"\bskip:\s*(true\b|['\"`])|\bonly:\s*true\b"),
 }
+SWITCH_OFF_WORDS = {
+    **dict.fromkeys(
+        JAVASCRIPT,
+        ("disable", "ignore", "@ts-", "fallow-override", "skip", "only", "fixme")
+        + ("todo", ".fail", ".if", ".runif", "xit(", "xtest(", "xdescribe(")
+        + ("fit(", "fdescribe("),
+    ),
+    ".py": ("noqa", "ignore", "fixme", "disable", "isort:", "fmt:", "skip", "xfail")
+    + ("expectedfailure", "pragma:", "__test__"),
+    ".dart": ("ignore", "skip", "solo:"),
+}
 SECURITY_OFF = re.compile(
     r"\bno(semgrep|sem)\b|gitleaks:allow|jscpd:ignore|fallow-ignore"
     r"|shellcheck\s+(?:[\w-]+=\S+\s+)*(?:(?:disable|shell)=|source=\S*)|zizmor:\s*ignore|coverage:ignore-",
     re.IGNORECASE,
 )
+SECURITY_WORDS = ("nosem", "gitleaks:allow", "ignore", "shellcheck")
 RAW_OFF = {
     ".py": re.compile(
         r"#\s*(?:pragma:\s*no cover|(?:(?:ruff|flake8)\s*:\s*)?(?i:noqa)"
@@ -507,9 +517,13 @@ def _diff_header_paths(line: str) -> tuple[str, ...]:
     return (rest[:half],) if same and rest[:half] == rest[half + 3 :] else ()
 
 
-def _note_gone(line: str, header: tuple[str, ...], gone: dict[str, str]) -> None:
+def _note_gone(
+    line: str, header: tuple[str, ...], gone: dict[str, str], born: set[str] | None
+) -> None:
     if line.startswith("deleted file mode ") and header:
         gone[header[0]] = ""
+    elif line.startswith("new file mode ") and header and born is not None:
+        born.add(header[-1])
     elif line.startswith("rename from "):
         gone[_unquote_path(line[12:])] = ""
     elif line.startswith("rename to ") and gone:
@@ -521,8 +535,9 @@ def changed_lines(
     joins: dict[str, list[int]] | None = None,
     files: set[str] | None = None,
     gone: dict[str, str] | None = None,
+    born: set[str] | None = None,
 ) -> ChangedLines:
-    """Added and removed (line number, text) pairs per file of a zero-context diff; `gone` maps each path the diff deletes to "" and each path it renames to its new path."""
+    """Added and removed (line number, text) pairs per file of a zero-context diff; `gone` maps each path the diff deletes to "" and each path it renames to its new path, and `born` gets each path the diff adds."""
     added: dict[str, list[tuple[int, str]]] = {}
     removed: dict[str, list[tuple[int, str]]] = {}
     name, old, new, in_hunk = "", 0, 0, False
@@ -549,7 +564,7 @@ def changed_lines(
         ):
             name = header_path(line[4:])
         elif not in_hunk and gone is not None:
-            _note_gone(line, header, gone)
+            _note_gone(line, header, gone, born)
         if files is not None and not in_hunk:
             files.update(_diff_header_paths(line))
     return added, removed
@@ -561,25 +576,30 @@ def diff_lines(
     joins: dict[str, list[int]] | None = None,
     files: set[str] | None = None,
     gone: dict[str, str] | None = None,
+    home_files: set[str] | None = None,
 ) -> ChangedLines:
     """Added and removed (line number, text) pairs per file; untracked files count as added."""
     diff = subprocess.check_output(
-        [*DIFF, "-M", base, "--"], cwd=root, text=True, errors="replace"
+        [*DIFF, "-M", base, "--", *left_out()], cwd=root, text=True, errors="replace"
     )
     added, removed = changed_lines(diff, joins, files, gone)
-    untracked = subprocess.check_output(
-        [*GIT_LISTING, "ls-files", "--others", "--exclude-standard", "-z"],
-        cwd=root,
-        text=True,
-    )
+    if home_files is not None:
+        home_files.update(map(header_path, home_diff_headers(diff)))
+    others = [*GIT_LISTING, "ls-files", "--others", "--exclude-standard", "-z"]
+    untracked = subprocess.check_output([*others, *left_out()], cwd=root, text=True)
     for other in filter(None, untracked.split("\0")):
         if files is not None:
             files.add(other)
         if (root / other).is_symlink():
-            added[other] = [(1, os.readlink(root / other))]
+            text = os.readlink(root / other)
+            added[other] = [(1, text)]
         elif (root / other).is_file():
             text = (root / other).read_text(errors="replace")
             added[other] = list(enumerate(text.splitlines(), 1))
+        else:
+            continue
+        if home_files is not None and has_home_root(text):
+            home_files.add(other)
     return added, removed
 
 
@@ -645,6 +665,7 @@ def security_switch_offs(
 ) -> list[str]:
     names = sorted(name for name in added if not name.startswith(UNOWNED))
     skipped = generated_sources(root, names)
+    skipped |= record_skip(root) if RECORD in names else set()
     found = [
         hit
         for name in names
@@ -655,7 +676,7 @@ def security_switch_offs(
     ]
     for name in names:
         if hard_eng_workflow(name, root) and (root / name).is_file():
-            found += workflow_hits(name, (root / name).read_text())
+            found += workflow_hits(name, (root / name).read_text(), root)
     return found
 
 
@@ -795,31 +816,6 @@ def assertion_balance(
     return lost, gained
 
 
-def is_ancestor(root: Path, older: str, newer: str) -> bool:
-    return (
-        subprocess.run(
-            ["git", "merge-base", "--is-ancestor", older, newer],
-            cwd=root,
-            capture_output=True,
-            check=False,
-        ).returncode
-        == 0
-    )
-
-
-def whole_branch_balance(
-    root: Path, point: str
-) -> tuple[str, dict[str, str | None], int] | None:
-    """The assertion balance from the branch point, when it lies before the judged range."""
-    whole = default_branch_point(root)
-    if not whole or whole == point or not is_ancestor(root, whole, point):
-        return None
-    gone: dict[str, str] = {}
-    added, removed = diff_lines(root, whole, gone=gone)
-    skipped = generated_sources(root, scoped_names(added, removed))
-    return whole, *assertion_balance(root, added, removed, skipped, whole, gone)
-
-
 def flutter_changed(root: Path, names: list[str]) -> bool:
     if not any(name.endswith((".dart", ".arb")) for name in names):
         return False
@@ -863,56 +859,74 @@ def added_switch_offs(
     return found
 
 
+class RuleFindings(ValueError):
+    """Rule findings of a change, with the changed paths that the check still needs."""
+
+    def __init__(self, entries: list[str], changed: set[str]) -> None:
+        super().__init__("\n".join(entries))
+        self.entries = entries
+        self.changed = changed
+
+
 def validate_rules(
     root: Path,
     base: str | None,
     screens: bool = True,
     full: bool = False,
     stage: str | None = None,
+    hold: bool = False,
 ) -> set[str]:
-    """The full check leaves changed-line findings to the whole-project pass, which holds them all, so one run lists everything; the local Complete check adds a failed UI evidence step to those findings (#944)."""
-    if not full:
+    """The full check leaves changed-line findings to the whole-project pass, which holds them all, so one run lists everything; `hold` lets a static run list each rule group too (#1893); the local Complete check adds a failed UI evidence step to those findings (#944)."""
+    if not full and not hold:
         validate_comments(root, base)
     in_ci = os.environ.get("GITHUB_ACTIONS") or os.environ.get("CI")
     if not (full and screens and stage == "Complete" and not in_ci):
-        return validate_suppressions(root, base, screens, full)
-    from debt import RuleFindings
+        return validate_suppressions(root, base, screens, full, hold)
     from local_ui_proof import local_ui_proof_problem
 
     found: list[str] = []
     try:
         changed_names = validate_suppressions(root, base, screens, full)
     except RuleFindings as findings:
-        changed_names, found = findings.changed, [str(findings)]
+        changed_names, found = findings.changed, list(findings.entries)
     if problem := local_ui_proof_problem(root, base, changed_names):
         found.append(f"UI evidence: {problem}")
     if found:
-        raise RuleFindings("\n".join(found), changed_names)
+        raise RuleFindings(found, changed_names)
     return changed_names
 
 
 def validate_suppressions(
-    root: Path, base: str | None, screens: bool = True, full: bool = False
+    root: Path,
+    base: str | None,
+    screens: bool = True,
+    full: bool = False,
+    hold: bool = False,
 ) -> set[str]:
     joins: dict[str, list[int]] = {}
     files: set[str] = set()
     gone: dict[str, str] = {}
+    home_files: set[str] = set()
     try:
         point, empty = diff_base(root, base or default_branch_point(root) or "HEAD")
         diff_point = point
-        added, removed = diff_lines(root, point, joins, files, gone)
+        added, removed = diff_lines(root, point, joins, files, gone, home_files)
     except subprocess.CalledProcessError as error:
         raise ValueError(
             "Cannot verify suppression scope; fetch or supply a valid Git --base"
         ) from error
     names = scoped_names(added, removed)
     skipped = generated_sources(root, names)
+    skipped |= record_skip(root) if RECORD in {*added, *removed} else set()
     lost, gained = assertion_balance(root, added, removed, skipped, point, gone)
     found = (
         [] if full else added_switch_offs(root, added, names, skipped, removed, point)
     )
-    if len(lost) > gained and base and (whole := whole_branch_balance(root, point)):
-        point, lost, gained = whole
+    if len(lost) > gained and base:
+        from removed_tests import whole_branch_balance
+
+        if whole := whole_branch_balance(root, point):
+            point, lost, gained = whole
     if len(lost) > gained:
         tests = "; ".join(dict.fromkeys(filter(None, lost.values())))
         found.append(
@@ -931,54 +945,54 @@ def validate_suppressions(
         )
     changed = files | added.keys() | removed.keys()
     refusals = [switch_off_refusal(found)] if found else []
-    refusals += design_edit_refusals(root, changed, empty)
+    if "DESIGN.md" in changed and not empty:
+        from design_change import edit_refusals
+
+        refusals += edit_refusals(root, changed, diff_point)
     if any(added.values()):
-        from secret_text import one_piece_keys
+        from secret_text import one_piece_keys, private_text
 
         refusals += one_piece_keys(added, UNOWNED)
+        refusals += private_text(root, added, removed, home_files, point)
     if full:
-        from whole_project import whole_blocks
+        from whole_project import RuleTimes, whole_blocks
 
-        renames = {new: old for old, new in gone.items() if new}
-        refusals += whole_blocks(root, changed, added, diff_point, removed, renames)
-    if refusals and not full:
-        from debt import RuleFindings
+        renames, times = {new: old for old, new in gone.items() if new}, RuleTimes()
+        refusals += whole_blocks(
+            root, changed, added, diff_point, removed, renames, times=times
+        )
+        print(times.line(), flush=True)
+    hold = hold or full
+    if refusals and not hold:
+        raise RuleFindings(refusals, changed)
+    from changed_scans import quick_rules
 
-        raise RuleFindings("\n".join(refusals), changed)
-    if not full:
-        from env_config import env_config_quick_check
-
-        env_config_quick_check(root, added, changed, base=point)
-    late_checks(
-        changed,
-        full,
-        []
-        if empty
-        else [
+    checks: list[Callable[[], object]] = (
+        [] if full else quick_rules(root, added, removed, changed, point)
+    )
+    if not empty:
+        checks += [
             lambda: ui_source_check(root, added),
             lambda: instruction_lint(root, added, changed),
             lambda: screens and text_walls_check(root, point, joins, added, removed),
-        ],
-        refusals,
-    )
+        ]
+    late_checks(changed, hold, checks, refusals)
     return changed
 
 
 def late_checks(
     changed: set[str],
-    full: bool,
+    hold: bool,
     checks: list[Callable[[], object]],
     found: list[str],
 ) -> None:
-    """The quick check stops at the first refusal; the full check runs every check and raises their refusals, after the earlier ones in `found`, together as rule findings, which wait for the gates (#944)."""
+    """The quick check stops at the first refusal; the full and the static check (`hold`) run every check and raise their refusals, after the earlier ones in `found`, together as rule findings, which wait for the gates (#944)."""
     for run in checks:
         try:
             run()
         except ValueError as error:
-            if not full:
+            if not hold:
                 raise
             found.append(str(error))
     if found:
-        from debt import RuleFindings
-
-        raise RuleFindings("\n".join(found), changed)
+        raise RuleFindings(found, changed)

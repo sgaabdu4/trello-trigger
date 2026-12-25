@@ -301,8 +301,10 @@ def bun_command(
     test_name: str,
     *,
     exact: str | None = None,
+    scratch: Path | None = None,
 ) -> tuple[list[str], dict[str, str], Path] | None:
     """Build a single-test `bun test` command, expanding dynamic env/flag values in the detached tree."""
+    from gate_schedule import CI_LEAVES
     from regression_commands import _rel_to, test_env
 
     env = test_env(tree)
@@ -335,9 +337,17 @@ def bun_command(
         for t in keep_flags(args[test_idx + 1 :], BUN_VALUE_FLAGS, BUN_BARE_FLAGS)
     ]
     bun_file = js_rel if js_rel.startswith(("./", "../", "/")) else f"./{js_rel}"
-    bun_junit = str(tree.resolve().parent / BUN_JUNIT_FILE)
+    bun_junit = str((scratch or tree.resolve().parent) / BUN_JUNIT_FILE)
+    if CI_LEAVES.is_set():
+        from bun_reach import pinned_bun
+
+        folder = pinned_bun()[1]
+        env["PATH"] = os.pathsep.join([str(folder), env.get("PATH", "")])
+        runner = [str(folder / "bun")]
+    else:
+        runner = managed_command(["bun"], resolved_dir)
     cmd = [
-        *managed_command(["bun"], resolved_dir),
+        *runner,
         *pre_flags,
         "test",
         *post_flags,
@@ -484,6 +494,15 @@ def _pick_dart_seg(
     return best
 
 
+def started_program(name: str, env: Mapping[str, str], cwd: Path) -> str:
+    """The path that a start of this name in this environment runs: the first executable file on its `PATH`; the name itself when there is none."""
+    for folder in os.get_exec_path(env):
+        path = os.path.join(cwd, folder, name)
+        if os.path.isfile(path) and os.access(path, os.X_OK):
+            return path
+    return name
+
+
 def dart_command(
     root_pkg: Path,
     work_pkg: Path,
@@ -540,4 +559,5 @@ def dart_command(
         if uses_flutter
         else [*managed_command(["dart"], root_pkg), "test"]
     )
+    runner[0] = started_program(runner[0], env, work_pkg)
     return [*runner, *setup, "--reporter=json", rel, "--name", pattern], env, work_pkg

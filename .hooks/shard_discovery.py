@@ -9,7 +9,7 @@ from pathlib import Path
 
 from coverage_sources import file_sections
 from gate_config import Group
-from retry_forms import PYTEST_FILES
+from project_files import PYTEST_FILES
 
 OVERRIDE_OPTIONS = ("-o", "--override-ini")
 SKIP_TEST_DIRS = frozenset(
@@ -317,6 +317,15 @@ def _has_conftest_hook(conftests: set[Path]) -> bool:
         for path in conftests
         if (text := path.read_text(errors="replace"))
     )
+
+
+def reporting_bases(directory: Path, names: list[str]) -> list[Path]:
+    """The folders that pytest can report these files from, nearest first: the package folder or one above it."""
+    return [
+        base
+        for base in (directory, *directory.parents)
+        if all((base / name).is_file() for name in names)
+    ]
 
 
 def discovered_files(

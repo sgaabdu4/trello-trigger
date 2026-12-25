@@ -1,7 +1,6 @@
 """Adapt existing CI and generate only explicitly configured new workflows."""
 
 import json
-import math
 import os
 import re
 import sys
@@ -20,7 +19,7 @@ from ci_jobs import (
     migrate_tool_pins,
     project_workflows,
 )
-from gate_config import GateConfig, Group, json_file
+from gate_config import GateConfig, Group
 from project_files import read_project_file
 from project_setup import dependency_command
 from tool_setup import RELEASE_AGE_SECONDS, TOOL_VERSIONS
@@ -59,12 +58,6 @@ PNPM_MISE_CHECK_STEP = re.compile(
     r"          -- (?P<check>uv run --no-project --with pyyaml python "
     r'\.hooks/hard-eng\.py check --base "\$BASE_SHA")\n'
 )
-JOB_TIMEOUTS = {
-    jobs: re.compile(
-        rf"(?ms)(^  (?:{jobs}):\n(?:(?!^  \S).)*?^    timeout-minutes: )\d+$"
-    )
-    for jobs in ("linux|apple", "hard-eng")
-}
 
 MAINTENANCE_EVENTS = {"schedule", "workflow_dispatch"}
 TEMPLATE = ".github/hard-eng.yml"
@@ -113,7 +106,7 @@ def bun_specification(root: Path, package: Group, groups: list[Group]) -> str:
 
 
 def impact_tools(
-    root: Path, groups: list[Group], every: list[Group] | None = None
+    root: Path, groups: list[Group], every: list[Group] | None = None, base: str = ""
 ) -> list[str]:
     """Read selected SDK requirements before third-party Python packages exist."""
     tools = list(BOOTSTRAP_TOOLS)
@@ -142,7 +135,7 @@ def impact_tools(
             from shards import shard_needs_dart
 
             if any(
-                shard_needs_dart(root, group, gate, every or groups)
+                shard_needs_dart(root, group, gate, every or groups, base)
                 for gate in group["checks"]
             ):
                 tools.append("dart@latest")
@@ -182,15 +175,23 @@ def migrate_workflow_triggers(root: Path, source: Path, content: str) -> str:
     return content.replace(alone, triggers, 1)
 
 
-def workflow_budget(root: Path, content: str) -> str:
+def workflow_budget(root: Path, content: str, *, update: bool = False) -> str:
+    """Give each job that runs gates its limit; an update replaces only the number that an older setup wrote for the same budget."""
+    from gate_times import job_minutes, old_job_minutes
     from shipping import load_policy
 
     policy = load_policy(root, required=False)
     if policy is None:
         return content
-    jobs = "linux|apple" if "\n  apple:\n" in content else "hard-eng"
-    return JOB_TIMEOUTS[jobs].sub(
-        lambda match: match[1] + str(math.ceil(policy["ci_seconds"] / 60)), content
+    jobs = "hard-eng"
+    for name, pair in (("apple", "linux|apple"), ("checks", "checks|tests")):
+        header = f"\n  {name}:\n    name: hard-eng-{name}\n"
+        jobs = pair if header in content else jobs
+    number = old_job_minutes(policy["ci_seconds"]) if update else r"\d+"
+    return re.sub(
+        rf"(?ms)(^  (?:{jobs}):\n(?:(?!^  \S).)*?^    timeout-minutes: ){number}$",
+        rf"\g<1>{job_minutes(policy['ci_seconds'])}",
+        content,
     )
 
 
@@ -810,7 +811,9 @@ def _adapt_hard_eng_workflow(
                 )
             )
         )
-        migrated = split_test_shards(config, migrated)
+        migrated = split_test_shards(
+            config, workflow_budget(root, migrated, update=True)
+        )
         migrated = add_local_stack_job(
             root, template_text(source), migrated, config, changes
         )
@@ -875,28 +878,6 @@ def require_shipping_checks(config: GateConfig) -> None:
         checks.append("hard-eng")
 
 
-def without_workflow_gates(root: Path, changes: dict[str, str | None]) -> str | None:
-    """The planned gates file without the workflow gates the project lacks, while no workflow file exists."""
-    planned = changes.get(GATES_FILE)
-    workflows = root / ".github/workflows"
-    if (
-        planned is None
-        or not any(name.startswith(".github/workflows/") for name in changes)
-        or any(path.is_file() for path in workflows.rglob("*"))
-    ):
-        return None
-    config = json.loads(planned)
-    held = {
-        gate["name"] for gate in json.loads((root / GATES_FILE).read_text())["shared"]
-    }
-    config["shared"] = [
-        gate
-        for gate in config["shared"]
-        if gate.get("role") not in {"workflows", "ci-security"} or gate["name"] in held
-    ]
-    return json_file(root, config)
-
-
 def add_workflow_checks(config: GateConfig) -> None:
     for role, command in (
         ("workflows", ["actionlint", "-no-color"]),
@@ -955,7 +936,8 @@ def require_ci_base(base: str | None, root: Path, *, ci_gates: bool = False) -> 
 
 
 def push_base(root: Path, base: str | None) -> str | None:
-    """A force push names a base outside the new history; compare with HEAD's parent."""
+    """A force push names a base outside the new history; compare with HEAD's parent. A request's merge commit can hold a newer base tip than the event names; compare with that tip."""
+    base = forge.request_base(root, base)
     if forge.is_gitlab_only():
         return gitlab_ci.gitlab_push_base(root, base)
     if (

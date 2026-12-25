@@ -4,22 +4,27 @@ import json
 import subprocess
 from collections.abc import Callable
 from pathlib import Path, PurePosixPath
-from typing import cast
 
 from dependency_graph import owner_language
 from gate_config import DEBT_FILE, SOURCE_FILE, Group, changed_files, parse_config
-from plan_parent import changed_parents
+from plan_parent import (
+    UnreadablePlan,
+    above_a_changed_plan,
+    changed_parents,
+    history_jobs,
+    judge_plans,
+    read_plan,
+)
 from plan_tests import (
-    acceptance_rows,
     plan_text_unchanged,
     plan_words,
-    repo_paths,
-    words_without_acceptance_refs,
+    verified_test_ref_repair,
 )
 from plans import (
     SMALL_SIZE,
     _git_output,
     _is_test,
+    _parse_sections,
     _validate_complete_shipping,
     acceptance_tests,
     default_branch_point,
@@ -34,22 +39,22 @@ from plans import (
     validate_plan,
 )
 from project_files import (
-    DEPENDENCY_MANIFEST_FILES,
     GIT_LISTING,
     KEPT,
-    MCP_FILES,
-    PIN_TABLE,
-    SKILL_SUBMODULES,
+    PROTECTED_DIRECTORIES,
     VERSION_READ_FILES,
+    _bump_candidate,
+    _is_dependency_file,
     git_folder,
     keep,
     keeping,
-    parallel_map,
 )
 
 NO_CHANGE = "no change"
 MAX_SMALL_LINES = 20
 MAX_SMALL_FILES = 3
+# A name with none of these has no line that the size verdict leaves out.
+QUIET_MARKS = ("test", ".spec.", "bun.lock")
 PROTECTED_NAMES = VERSION_READ_FILES | {
     "go.mod",
     "hard-eng.gates.json",
@@ -62,15 +67,6 @@ PROTECTED_NAMES = VERSION_READ_FILES | {
     "deno.jsonc",
     "deno.lock",
     ".gitlab-ci.yml",
-}
-PROTECTED_DIRECTORIES = {
-    ".github",
-    ".gitlab",
-    ".hooks",
-    ".agents",
-    ".claude",
-    "environments",
-    "migrations",
 }
 
 
@@ -141,46 +137,50 @@ def _resolve_change(
     return _branch_change(root, point)
 
 
-def _counted_lines(counts: list[str], names: set[str]) -> tuple[int, list[str]] | str:
-    """Changed lines, the test files that lose lines, or the first reason a file needs a plan."""
+def _counted_lines(
+    counts: list[str], names: set[str], tests: set[str], locks: set[str]
+) -> tuple[int, list[str]] | str:
+    """Changed lines, the test files that lose lines, or the first reason a file needs a plan; a line added to one of `tests` and a line of `locks` do not count."""
     total = 0
     losing: list[str] = []
     for entry in filter(None, counts):
         added, removed, name = entry.split("\t", 2)
-        if name not in names:
+        if name not in names or name in locks:
             continue
         if reason := _file_reason(name, added, removed):
             return reason
-        total += int(added) + int(removed)
-        if int(removed) and _is_test(PurePosixPath(name)):
+        total += int(removed) + (0 if name in tests else int(added))
+        if int(removed) and (name in tests or _is_test(PurePosixPath(name))):
             losing.append(name)
     return total, sorted(losing)
 
 
-def _removed_check(
-    root: Path, point: str, names: list[str], *, revision: str | None = None
-) -> str | None:
-    """The reason a test file loses more than import lines and empty lines, or None."""
-    from comments import DIFF, HASH, SLASH, changed_lines, import_or_empty
+def _not_counted(
+    root: Path,
+    point: str,
+    revision: str | None,
+    names: set[str],
+    kinds: dict[str, str],
+    counts: list[str],
+) -> tuple[set[str], set[str]]:
+    if not any(mark in name for name in names for mark in QUIET_MARKS):
+        return set(), set()
+    from small_change import not_counted
 
-    for name in names:
-        if Path(name).suffix not in HASH | SLASH:
-            return f"it removes lines from the test file {name}"
-    target = [point, revision] if revision is not None else [point]
-    try:
-        diff = subprocess.check_output(
-            [*DIFF, *target, "--", *(f":(literal){name}" for name in names)],
-            cwd=root,
-            text=True,
-            errors="replace",
-        )
-    except (subprocess.CalledProcessError, OSError):
-        return "the change cannot be measured"
-    removed = changed_lines(diff)[1]
-    for name in names:
-        if not all(import_or_empty(text) for _, text in removed.get(name, [])):
-            return f"it removes lines from the test file {name}"
-    return None
+    return not_counted(root, point, revision, counts, names, kinds)
+
+
+def _removed_check(
+    root: Path,
+    point: str,
+    losing: list[str],
+    names: set[str],
+    revision: str | None,
+) -> str | None:
+    """The reason a test file among `losing` loses more than the change explains, or None."""
+    from small_change import removed_reason
+
+    return removed_reason(root, point, losing, names, revision)
 
 
 def configured_packages(root: Path, *, revision: str | None = None) -> dict[str, Group]:
@@ -328,29 +328,6 @@ def update_needs_no_plan(
     return True
 
 
-def _is_dependency_file(path: PurePosixPath) -> bool:
-    if PROTECTED_DIRECTORIES.intersection(path.parts[:-1]):
-        return False
-    return path.name in DEPENDENCY_MANIFEST_FILES or (
-        path.suffix == ".txt" and path.name.startswith(("requirements", "constraints"))
-    )
-
-
-def _pin_file(name: str) -> bool:
-    """A file that holds the tool pins the bump job moves: the pin table or a workflow."""
-    return name == PIN_TABLE or (name.startswith(".github/") and name.endswith(".yml"))
-
-
-def _bump_candidate(name: str) -> bool:
-    """A first look by path alone: a dependency file, an MCP file, a pin file or a skill submodule."""
-    return (
-        _is_dependency_file(PurePosixPath(name))
-        or name in MCP_FILES
-        or _pin_file(name)
-        or name.startswith(SKILL_SUBMODULES)
-    )
-
-
 def _bump_note(name: str) -> bool:
     """Root Markdown that the size rule counts as documentation, such as a README; a plan or a rule file keeps its own check."""
     path = Path(name)
@@ -362,18 +339,24 @@ def _bump_note(name: str) -> bool:
     )
 
 
-def bump_with_notes(root: Path, base: str, changed: set[str]) -> bool:
-    """The change moves only dependency versions or pins, beside root notes and the debt file: judged by path first, stopping at the first other path, then by content."""
-    bumped = set()
+def bump_with_notes(
+    root: Path, base: str, changed: set[str], *, planned: bool = False
+) -> bool:
+    """The change moves only dependency versions or pins, beside root notes and the debt file: judged by path first, stopping at the first other path, then by content. `planned` also takes the plans of the change, for the debt rule."""
+    bumped, plans = set(), set()
     for name in changed:
         if _bump_candidate(name):
             bumped.add(name)
+        elif planned and is_plan_path(Path(name)):
+            plans.add(name)
         elif name != DEBT_FILE and not _bump_note(name):
             return False
     if not bumped:
         return False
-    from dependency_versions import versions_only
+    from dependency_versions import update_versions_only, versions_only
 
+    if planned:
+        return update_versions_only(root, base, bumped, plans, changed)
     return versions_only(root, base, bumped)
 
 
@@ -385,6 +368,21 @@ def dependency_bump_needs_no_plan(
         return False
     print("Plan: only dependency versions or pins changed; no plan needed.")
     return True
+
+
+def _renames_left_out(
+    root: Path,
+    point: str,
+    revision: str | None,
+    names: set[str],
+    added: list[str],
+    counts: list[str],
+) -> tuple[set[str], list[str], int] | None:
+    if not added:
+        return names, counts, 0
+    from small_change import without_renames
+
+    return without_renames(root, point, revision, names, added, counts)
 
 
 def _verdict(
@@ -410,30 +408,42 @@ def _verdict(
         if name != DEBT_FILE
         and (not documentation(name) or _is_protected(PurePosixPath(name)))
     }
-    added = sorted(
-        {
-            name
-            for kind, name in zip(status[0::2], status[1::2], strict=False)
-            if kind[:1] in {"A", "D", "T"} and name in names
-        }
-        | names.intersection(untracked)
-    )
-    if SOURCE_FILE in added:
+    kinds = {
+        name: kind[:1]
+        for kind, name in zip(status[0::2], status[1::2], strict=False)
+        if kind[:1] in {"A", "D", "T"} and name in names
+    }
+    kinds.update(dict.fromkeys(names.intersection(untracked), "A"))
+    if SOURCE_FILE in kinds:
         return False, "this branch installs Hard Eng"
-    if added:
+    tests, locks = _not_counted(root, point, revision, names, kinds, counts)
+    added = sorted(set(kinds) - tests)
+    found = _renames_left_out(root, point, revision, names, added, counts)
+    if found is None:
         return False, f"it adds, deletes or renames the file {added[0]}"
-    counted = _counted_lines(counts, names)
+    names, counts, renames = found
+    counted = _counted_lines(counts, names, tests, locks)
     if isinstance(counted, str):
+        whole = {*status[1::2], *untracked}
+        if (
+            revision is None
+            and counted.endswith("versions change")
+            and bump_with_notes(root, point, whole, planned=True)
+        ):
+            from dependency_versions import planned_update_note
+
+            counted += planned_update_note(set(filter(_bump_candidate, whole)))
         return False, counted
     total, losing = counted
     if len(names) > MAX_SMALL_FILES:
         return False, f"it changes {len(names)} files, more than {MAX_SMALL_FILES}"
     if total > MAX_SMALL_LINES:
         return False, f"it changes {total} lines, more than {MAX_SMALL_LINES}"
-    if losing and (reason := _removed_check(root, point, losing, revision=revision)):
+    if losing and (reason := _removed_check(root, point, losing, names, revision)):
         return False, reason
     plural = "file" if len(names) == 1 else "files"
-    return True, f"{len(names)} {plural}, {total} changed lines"
+    moved, other = (f"{renames} renamed, ", "other ") if renames else ("", "")
+    return True, f"{moved}{len(names)} {other}{plural}, {total} changed lines"
 
 
 def merge_point(root: Path) -> str | None:
@@ -691,13 +701,13 @@ def moved_plans(root: Path, base: str | None, changed: set[str]) -> set[str]:
         if held
         and is_plan_path(Path(name))
         and (root / name).is_file()
-        and (root / name).read_text() in held
+        and read_plan(root / name) in held
     }
     return moved
 
 
 def fails_todays_rules(root: Path, path: Path) -> bool:
-    if plan_status(path.read_text()) != "Complete":
+    if plan_status(read_plan(path)) != "Complete":
         return False
     age = lazy_age(path)
     try:
@@ -711,49 +721,6 @@ def fails_todays_rules(root: Path, path: Path) -> bool:
 def held_words(root: Path, reference: str, name: str) -> list[str] | None:
     text = held_text(root, reference, name)
     return None if text is None else plan_words(text)
-
-
-def verified_test_ref_repair(
-    root: Path, references: set[str], name: str, changed: set[str]
-) -> bool:
-    """True when an old Complete plan changed only the proof targets on its checkboxes, whatever the form of the plan, and every new or affected target exists."""
-    from plan_tests import missing_tests
-
-    current = (root / name).read_text()
-    normalized = words_without_acceptance_refs(current)
-    if normalized is None:
-        return False
-    base_texts = [held_text(root, reference, name) for reference in references]
-    if not base_texts or any(
-        text is None or words_without_acceptance_refs(text) != normalized
-        for text in base_texts
-    ):
-        return False
-    new_rows = [references for _, references in acceptance_rows(current)]
-    base_rows = [
-        [references for _, references in acceptance_rows(text)]
-        for text in base_texts
-        if text is not None
-    ]
-    checked: list[tuple[str, str]] = []
-    for index, row in enumerate(new_rows):
-        common = (
-            set.intersection(*(set(rows[index]) for rows in base_rows))
-            if base_rows and all(index < len(rows) for rows in base_rows)
-            else set()
-        )
-        checked.extend(
-            ref
-            for ref in row
-            if ref not in common or (repo_paths(root, ref[0]) & changed)
-        )
-    if missing := missing_tests(root, checked):
-        raise ValueError(
-            f"{name}: acceptance names tests that do not exist: "
-            + ", ".join(missing)
-            + ". Update that plan to the replacement test"
-        )
-    return True
 
 
 def reformatted_plans(root: Path, base: str | None, changed: set[str]) -> set[str]:
@@ -776,7 +743,7 @@ def reformatted_plans(root: Path, base: str | None, changed: set[str]) -> set[st
         name
         for name in failing
         if all(
-            held_words(root, reference, name) == plan_words((root / name).read_text())
+            held_words(root, reference, name) == plan_words(read_plan(root / name))
             for reference in references
         )
         or verified_test_ref_repair(root, references, name, changed)
@@ -798,7 +765,7 @@ def unedited_plans(root: Path, base: str | None, changed: set[str]) -> set[str]:
         for name in names
         if all(
             plan_text_unchanged(
-                held_text(root, reference, name), (root / name).read_text()
+                held_text(root, reference, name), read_plan(root / name)
             )
             for reference in references
         )
@@ -825,7 +792,10 @@ def judged_plans(
     skipped: set[str] = keep("references", ("reformatted", str(root)), set)
     changed -= skipped
     with keeping("listings"):
-        if parents := changed_parents(root, changed):
+        parents = changed_parents(root, changed) | {
+            name for name in above_a_changed_plan(changed) if (root / name).is_file()
+        }
+        if parents:
             from plan_progress import required_ticks_only
 
             changed -= required_ticks_only(root, base, parents)
@@ -838,7 +808,7 @@ def judged_plans(
         or [
             path
             for path in paths
-            if changed and plan_status(path.read_text()) not in {None, "Complete"}
+            if changed and plan_status(read_plan(path)) not in {None, "Complete"}
         ],
     )
 
@@ -846,7 +816,7 @@ def judged_plans(
 def judged_stage(
     root: Path, base: str | None, stage: str | None, *, quick: bool = True
 ) -> str:
-    """The stage that validate_plans reaches; a full check also runs the branch history, hotfix and parent progress checks beside it, which the hooks that run often skip; a pass is kept per state, so a repeat at that state reads no history. A failing run is judged again without its reformatted old plans."""
+    """The stage that validate_plans reaches; a full check also runs the branch history and hotfix checks beside it, then parent progress, which the hooks that run often skip; a pass is kept per state, so a repeat at that state reads no history. A failing run is judged again without its reformatted old plans."""
     if quick:
         with keeping("references"):
             return _validated(root, base, stage)
@@ -858,10 +828,10 @@ def judged_stage(
         if point is not None:
             changed_files(root, point)
             key = state_key(root, point, plan_files(root))
-        jobs = [lambda: _validated(root, base, stage)]
+        jobs: list[Callable[[], object]] = [lambda: _validated(root, base, stage)]
         if not (passed(key) or passed(scoped(root, key))):
-            jobs += _history(root, point)
-        reached = cast(str, parallel_map(lambda job: job(), jobs)[0])
+            jobs += history_jobs(root, point)
+        reached = judge_plans(jobs, root, point)
         if len(jobs) > 1:
             remember(kept(root, key))
         return reached
@@ -870,34 +840,39 @@ def judged_stage(
 def deferred_stage(
     root: Path, base: str | None, stage: str | None, quick: bool, verify: bool
 ) -> tuple[str | None, list[str]]:
-    """#1028: the stage that the plans reach; a plan refusal waits until the gates have run, so their faults show in the same run, and the run still fails. Only a full check asked for Complete reads the real-service run records."""
+    """#1028: the stage that the plans reach; a plan refusal waits until the gates have run, so their faults show in the same run, and the run still fails. A full check reads the spec run records, and one asked for Complete the real-service run records."""
     if not verify:
         return stage, []
-    from plans import ScopeError
+    from plans import ScopeError, note_targets
 
+    note_targets(root, base, stage, quick)
     records: list[str] = []
-    if stage == "Complete" and not quick:
-        from real_service import record_problems
+    if not quick:
+        point = base or default_branch_point(root)
+        changed = (changed_files(root, point) if point else None) or set()
+        if any(not name.endswith(".md") for name in changed):
+            from unrun_tests import spec_run_problems
 
-        records = record_problems(root, base)
+            records = spec_run_problems(root, changed)
+        if stage == "Complete":
+            from real_service import record_problems
+
+            records += record_problems(root, base)
+    from gate_schedule import STATIC_RUN
+
+    if stage != "Complete" and (not quick or STATIC_RUN.is_set()):
+        from ahead_notes import say_ahead
+
+        point = base or default_branch_point(root) or "HEAD"
+        say_ahead(root, base, changed_files(root, point) or set())
     try:
         return judged_stage(root, base, stage, quick=quick), records
     except ScopeError:
         raise
     except ValueError as error:
-        return stage, [str(error), *records]
+        from plan_parent import fault_entries
 
-
-def _history(root: Path, point: str | None) -> list[Callable[[], object]]:
-    from plan_hotfix import hotfix_problem
-    from plan_order import order_problem
-    from plan_progress import progress_check
-
-    return [
-        lambda: order_problem(root, point),
-        lambda: hotfix_problem(root, point),
-        lambda: progress_check(root, point),
-    ]
+        return stage, [*fault_entries(error), *records]
 
 
 def _validated(root: Path, base: str | None, stage: str | None) -> str:
@@ -916,34 +891,56 @@ def _validated(root: Path, base: str | None, stage: str | None) -> str:
         return validate_plans(root, base, stage)
 
 
-def plan_tests(root: Path, base: str | None) -> set[str]:
-    """Test names that the active plans' acceptance lines depend on."""
+def plan_references(
+    root: Path, base: str | None, late: bool = False
+) -> set[tuple[str, str]]:
+    """The test file and name of each test that the active plans depend on."""
     _, _, applicable = judged_plans(
         root, base, changed_files(root, base or "HEAD") or set()
     )
     from requirement_registry import requirement_tests
 
-    names = set()
+    found = set[tuple[str, str]]()
     for path in applicable:
-        content = path.read_text()
+        try:
+            content = read_plan(path)
+        except UnreadablePlan:
+            if late:  # The deferred plan faults already name it.
+                continue
+            raise
         if plan_status(content) in {"Ready", "Complete"}:
-            sections = plan_sections(content, allow_placeholders=True)
-            references, requirements = acceptance_tests(sections)
-            names.update(name for _, name in references)
+            if late:
+                sections, _ = _parse_sections(content, allow_placeholders=True)
+                sections.setdefault("Acceptance + steps", "")
+            else:
+                sections = plan_sections(content, allow_placeholders=True)
+            references, requirements = acceptance_tests(sections, late=late)
+            found.update(references)
             if requirements:
                 tests = requirement_tests(root)
                 for requirement in requirements:
-                    names.update(name for _, _, name in tests.get(requirement, []))
-    return names
+                    found.update(
+                        (test, name) for test, _, name in tests.get(requirement, [])
+                    )
+    return found
 
 
-def plan_skips(root: Path, base: str | None, groups: list[Group], since: float) -> bool:
+def plan_skips(
+    root: Path, base: str | None, groups: list[Group], since: float, late: bool = False
+) -> list[str]:
     from reports import skipped_tests
 
-    skipped = sorted(plan_tests(root, base) & skipped_tests(root, groups, since))
+    references = plan_references(root, base, late)
+    reported = skipped_tests(root, groups, since)
+    found = {name for _, name in references} & reported
+    if reported and references:
+        from skipped_names import skipped_by_form
+
+        found |= skipped_by_form(root, groups, since, references)
+    skipped = sorted(found)
     if skipped:
         print("FAIL plan acceptance tests were skipped: " + ", ".join(skipped))
-    return bool(skipped)
+    return skipped
 
 
 MAX_PR_COMMITS = 100

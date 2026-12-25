@@ -6,7 +6,7 @@ import re
 import subprocess
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime
 from fnmatch import fnmatchcase
 from pathlib import Path, PurePosixPath
 from typing import NamedTuple, Protocol
@@ -17,7 +17,9 @@ from plans import (
     CHECKBOX_REST,
     PLACEHOLDERS,
     acceptance_references,
+    judged_text,
     line_references,
+    plain_path,
     plan_files,
     plan_sections,
     plan_status,
@@ -66,9 +68,16 @@ class Touch:
 
 @dataclass
 class Commit:
+    """`people` holds the author line of the raw commit, then its committer line."""
+
     sha: str
-    date: str
+    people: str
     files: dict[str, Touch]
+
+    def at(self, person: int) -> datetime:
+        """When the author (0) wrote the commit, or the committer (1) committed it."""
+        seconds = self.people.split("\n", 2)[person].split()[-2]
+        return datetime.fromtimestamp(int(seconds), UTC)
 
 
 def _unquote(text: str) -> str:
@@ -77,13 +86,14 @@ def _unquote(text: str) -> str:
     return text
 
 
-def _commit(chunk: str) -> Commit:
-    head, _, body = chunk.partition("\n")
-    sha, _, date = head.partition(" ")
+def _commit(chunk: str, size: int) -> Commit:
+    head, raw, body = chunk.partition("\n:")
+    _, _, people = head.partition("\nauthor ")
     files: dict[str, Touch] = {}
     current: Touch | None = None
     patches = hunk = False
-    for line in body.split("\n"):
+    for whole in f"{raw[1:]}{body}".split("\n"):
+        line = whole.partition("\r")[0]
         if line.startswith("diff --git "):
             current, patches, hunk = None, True, False
         elif not patches:
@@ -104,17 +114,20 @@ def _commit(chunk: str) -> Commit:
                 .removeprefix("a/")
                 .removeprefix("b/")
             )
-    return Commit(sha, date, files)
+    return Commit(head[:size], people, files)
 
 
-def read_history(root: Path, point: str, paths: set[str]) -> list[Commit]:
-    """The branch's commits, oldest first, with what each did to these paths."""
-    return _path_history(root, f"{point}..HEAD", paths)
+def read_history(
+    root: Path, point: str, paths: set[str], head: str = "HEAD"
+) -> list[Commit]:
+    """The branch's commits, oldest first, with what each did to these paths, and each merge on the way to them, with no files."""
+    return _path_history(root, f"{point}..{head}", paths, "--sparse")
 
 
 def _path_history(
     root: Path, revision: str, paths: set[str], *options: str
 ) -> list[Commit]:
+    """Only the raw form names each parent of a merge that path limits cut to one parent, so it shows the merges that `--sparse` walks."""
     done = subprocess.run(
         [
             "git",
@@ -125,24 +138,33 @@ def _path_history(
             "--no-renames",
             "--no-color",
             "--no-ext-diff",
-            "--format=%x01%H %aI",
+            "--no-decorate",
+            "--no-show-signature",
+            "--pretty=raw",
             "--raw",
             "-p",
             "-U0",
             *options,
             revision,
             "--",
-            *(f":(literal){name}" for name in sorted(paths)),
+            *[f":(literal){name}" for name in sorted(paths)],
         ],
         cwd=root,
         capture_output=True,
-        text=True,
-        errors="replace",
         check=False,
     )
-    if done.returncode:
+    # Text mode would turn a lone return into a line end, so a message could start a line.
+    log = f"\n{done.stdout.decode(errors='replace')}".split("\ncommit ")[1:]
+    if done.returncode or not log:
         return []
-    return [_commit(chunk) for chunk in done.stdout.split("\x01")[1:]]
+    size = log[0].index("\n")
+    # A second parent follows "<sha>\ntree <sha>\nparent <sha>\n".
+    second = 3 * size + 15
+    return [
+        _commit(chunk, size)
+        for chunk in log
+        if "\n:" in chunk or chunk[second : second + 7] == "parent "
+    ]
 
 
 def first(
@@ -167,9 +189,9 @@ def _held(root: Path, point: str, name: str) -> str | None:
     return done.stdout if done.returncode == 0 else None
 
 
-def _commit_date(root: Path, name: str, *only: str) -> str:
+def _commit_date(root: Path, name: str, *only: str, head: str = "HEAD") -> str:
     done = subprocess.run(
-        ["git", "log", "-1", "--format=%cI", *only, "--", name],
+        ["git", "log", "-1", "--format=%cI", *only, head, "--", name],
         cwd=root,
         capture_output=True,
         text=True,
@@ -181,8 +203,11 @@ def _commit_date(root: Path, name: str, *only: str) -> str:
 class Branch:
     """A branch's history and the facts that a finding needs, each read once."""
 
-    def __init__(self, root: Path, point: str, commits: list[Commit]) -> None:
-        self.root, self.point, self.commits = root, point, commits
+    def __init__(
+        self, root: Path, point: str, commits: list[Commit], head: str = "HEAD"
+    ) -> None:
+        self.root, self.point, self.commits, self.head = root, point, commits, head
+        self.at = () if head == "HEAD" else (head,)
         self.updated: list[datetime | None] = []
         self.held: dict[str, list[str]] = {}
         self.fresh: list[Branch] = []
@@ -211,29 +236,46 @@ class Branch:
         """Whether the commit was written before the installed Hard Eng release, so the rule did not bind it."""
         if not self.updated:
             text = _commit_date(
-                self.root, RULE_FILE, "--diff-filter=A"
-            ) or _commit_date(self.root, SOURCE_FILE)
+                self.root, RULE_FILE, "--diff-filter=A", head=self.head
+            ) or _commit_date(self.root, SOURCE_FILE, head=self.head)
             self.updated.append(datetime.fromisoformat(text) if text else None)
         updated = self.updated[0]
-        return (
-            updated is not None
-            and datetime.fromisoformat(self.commits[index].date) < updated
-        )
+        return updated is not None and self.commits[index].at(0) < updated
 
     def unshipped(self) -> "Branch":
         """This range without the commits that the base repository's shipping base holds: each came in through a PR whose own range was judged, and a rebase merge keeps their order. A filtered range marks its scope, so only a run with the same target and ref reuses its pass."""
         if not self.fresh:
             from project_files import KEPT
-            from ship_record import shipped_scope
+            from ship_record import shipped_scope, unshipped_commits
 
             scope = shipped_scope(self.root)
-            shas = _unshipped(self.root, self.point, scope[1]) if scope else None
+            shas = (
+                unshipped_commits(self.root, self.point, scope[1], self.head)
+                if scope
+                else None
+            )
             kept = [c for c in self.commits if shas is None or c.sha in shas]
             same = len(kept) == len(self.commits)
-            self.fresh.append(self if same else Branch(self.root, self.point, kept))
+            fresh = self if same else Branch(self.root, self.point, kept, self.head)
+            self.fresh.append(fresh)
             if not same and (held := KEPT.get("references")) is not None:
                 held[("filtered", str(self.root))] = "\0".join(scope or ())
         return self.fresh[0]
+
+    def only(self, shas: set[str]) -> "Branch":
+        kept = [c for c in self.commits if c.sha in shas]
+        return Branch(self.root, self.point, kept, self.head)
+
+    def own_shas(self, unlanded: set[str] | None) -> set[str] | None:
+        """The commits that neither the default branch nor the shipping base holds; None when that is the whole range (#1549)."""
+        if (fresh := self.unshipped()) is self:
+            return unlanded
+        kept = {c.sha for c in fresh.commits}
+        return kept if unlanded is None else kept & unlanded
+
+    def place(self, part: "Branch", index: int) -> int:
+        """The index here of a commit of `part`, which holds some of this range's commits."""
+        return index if part is self else self.commits.index(part.commits[index])
 
     def short(self, index: int | None) -> str:
         return (
@@ -243,16 +285,7 @@ class Branch:
         )
 
 
-def _unshipped(root: Path, point: str, shipped: str) -> frozenset[str] | None:
-    """The commits after `point` that the `shipped` commit lacks; None, so every commit is judged, when git cannot list them."""
-    done = subprocess.run(
-        ["git", "rev-list", "HEAD", "--not", point, shipped, "--"],
-        cwd=root,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    return frozenset(done.stdout.split()) if done.returncode == 0 else None
+LateRow = tuple[str, Branch, str, tuple[str, str], frozenset[str]]
 
 
 def _rows(lines: list[str]) -> bool:
@@ -280,7 +313,6 @@ def _plan_first_problems(
     branch: Branch,
     plans: dict[str, list[tuple[str, str]]],
     added: dict[str, int],
-    skip: set[str] | None = None,
 ) -> list[str]:
     naming = {
         plan: sorted(
@@ -303,10 +335,7 @@ def _plan_first_problems(
         for test in added
     }
     problems = []
-    skipped = skip or set()
     for plan, mark in rows.items():
-        if plan in skipped:
-            continue
         late = [
             (code, test)
             for code, test in naming[plan]
@@ -329,14 +358,15 @@ def _plan_first_problems(
 def plan_first(
     branch: Branch,
     plans: dict[str, list[tuple[str, str]]],
-    skip: set[str] | None = None,
+    own: Branch | None = None,
 ) -> list[str]:
-    """Each test is judged against the first plan whose rows name it: a later plan may name a test that an earlier plan's work added."""
+    """Each test is judged against the first plan whose rows name it: a later plan may name a test that an earlier plan's work added. With `own`, only the tests that its commits add are judged, and the rows count from the whole range."""
+    judged = own or branch
     added: dict[str, int] = {}
     for path, name in {ref for refs in plans.values() for ref in refs}:
-        if (index := first(branch.commits, path, _test_line(name))) is not None:
-            added[f"{path}::{name}"] = index
-    return _plan_first_problems(branch, plans, added, skip)
+        if (index := first(judged.commits, path, _test_line(name))) is not None:
+            added[f"{path}::{name}"] = branch.place(judged, index)
+    return _plan_first_problems(branch, plans, added)
 
 
 def _mocked(lines: list[str]) -> bool:
@@ -447,10 +477,11 @@ def autonomous_problem(
     ]
     if not found:
         return f"{plan}: the Autonomous mock `{image}` is not on this machine; its `look` and measure records need it"
+    from plan_controls import look_fails
     from ui_tokens import WEB_SUFFIXES
 
     digest = hashlib.sha256(found[0].read_bytes()).hexdigest()
-    fails = _look_fails(root, digest)
+    fails = look_fails(root, digest)
     if fails:
         return (
             f"{plan}: the Autonomous mock `{image}`'s `look` record has findings: "
@@ -471,59 +502,50 @@ def autonomous_problem(
     return None
 
 
-def _look_fails(root: Path, digest: str) -> list[str] | None:
-    """None when no `look` record opened the image; an empty list when one passes it; else the rules that a record fails it on."""
-    import json
-
-    from look_records import failing_images
-    from plan_controls import look_folders
-    from plans import split_rule_line
-
-    fails: list[str] | None = None
-    for folder in look_folders(root):
-        for path in folder.glob("*.json"):
-            try:
-                record = json.loads(path.read_text())
-                images = record["images"]
-            except (OSError, ValueError, KeyError, TypeError):
-                continue
-            if not any(
-                i.get("sha256") == digest and i.get("read") is True for i in images
-            ):
-                continue
-            failing = (
-                set() if record.get("outcome") == "clean" else failing_images(record)
-            )
-            if failing is not None and digest not in failing:
-                return []
-            lines = [*record.get("rules", []), *record.get("reviewer_fails", [])]
-            fails = [
-                split_rule_line(line)[0]
-                for line in lines
-                if split_rule_line(line)[1] == "Fail"
-            ] or ["an unnamed rule"]
-    return fails
-
-
-def _redrawn(branch: Branch, plan: str) -> bool:
-    """A branch that puts a new image or approval in a plan whose mock the branch point approved."""
+def _redrawn(branch: Branch, plan: str, unlanded: set[str] | None) -> bool:
+    """A branch that puts a new image or approval in a plan whose mock the branch point approved; with `unlanded`, only those commits count."""
     return any(
         PROPOSED.match(line) or MOCK_APPROVAL.match(line)
         for commit in branch.commits
-        if plan in commit.files
+        if plan in commit.files and (unlanded is None or commit.sha in unlanded)
         for line in commit.files[plan].added
     )
 
 
-def _unchanged(root: Path, plans: list[str]) -> bool:
+def _unchanged(root: Path, plans: list[str], head: str) -> bool:
     """A plan that records `N/A — unchanged:` claims no visible change; ship proves it with equal Before and After captures, so no mock is due."""
     from ui_proof import UNCHANGED_LINE, reference_section
 
     return any(
-        UNCHANGED_LINE.match(reference_section((root / plan).read_text()))
+        UNCHANGED_LINE.match(reference_section(judged_text(root, plan, head)))
         for plan in plans
-        if (root / plan).is_file()
+        if head != "HEAD" or (root / plan).is_file()
     )
+
+
+def _unproven_mock(branch: Branch, plans: list[str], screens: set[str]) -> str | None:
+    """The first Autonomous mock of these plans that lacks its local records; none when the checkout's HEAD is judged and it is a release head."""
+    problem = next(
+        (
+            problem
+            for name in plans
+            if (
+                problem := autonomous_problem(
+                    branch.root,
+                    name,
+                    branch.lines_before(name, len(branch.commits)),
+                    screens,
+                )
+            )
+        ),
+        None,
+    )
+    if problem and branch.head == "HEAD":
+        from ship_record import skips_local_proof
+
+        if skips_local_proof(branch.root, branch.point):
+            return None
+    return problem
 
 
 def mock_first(
@@ -531,11 +553,15 @@ def mock_first(
     plans: list[str],
     patterns: list[str],
     screens: set[str],
-    landed: set[str],
+    unlanded: set[str] | None = None,
 ) -> str | None:
-    """The first commit that touches a screen file bounds the search: a plan whose mock comes before it settles the branch without the visible-change test."""
+    """The first commit that touches a screen file bounds the search: a plan whose mock comes before it settles the branch without the visible-change test. With `unlanded`, only the screen changes and new mocks of those commits are judged."""
     touched = next(
-        (n for n, c in enumerate(branch.commits) if _screen_files(c, patterns)),
+        (
+            n
+            for n, c in enumerate(branch.commits)
+            if _screen_files(c, patterns, unlanded)
+        ),
         len(branch.commits),
     )
     mark, plan = len(branch.commits), ""
@@ -557,6 +583,7 @@ def mock_first(
                 (n, name)
                 for n, c in enumerate(branch.commits[: mark + 1])
                 if shown
+                and _screen_files(c, patterns, unlanded)
                 and (name := shown(c, formatted))
                 and not branch.before_update(n)
             ),
@@ -564,33 +591,20 @@ def mock_first(
         )
 
     screen = first_screen(frozenset())
-    if _unchanged(branch.root, plans):
+    if _unchanged(branch.root, plans, branch.head):
         return None
     if screen is not None:
         from local_ui_proof import format_only_names
 
-        formatted = format_only_names(branch.root, branch.point, sorted(screens))
+        head = None if branch.head == "HEAD" else branch.head
+        formatted = format_only_names(branch.root, branch.point, sorted(screens), head)
         if screen[1] in formatted:
             screen = first_screen(formatted)
     if screen is None:
         if not plan:
             return None
-        judged = [n for n in plans if n not in landed and _redrawn(branch, n)]
-        return next(
-            (
-                problem
-                for name in judged
-                if (
-                    problem := autonomous_problem(
-                        branch.root,
-                        name,
-                        branch.lines_before(name, len(branch.commits)),
-                        screens,
-                    )
-                )
-            ),
-            None,
-        )
+        judged = [n for n in plans if _redrawn(branch, n, unlanded)]
+        return _unproven_mock(branch, judged, screens)
     return (
         f"mock first — {branch.short(screen[0])} changes screen code ({screen[1]}), "
         f"and no earlier commit of {', '.join(plans)} records an approved mock. To "
@@ -600,7 +614,11 @@ def mock_first(
     )
 
 
-def _screen_files(commit: Commit, patterns: list[str]) -> bool:
+def _screen_files(
+    commit: Commit, patterns: list[str], unlanded: set[str] | None
+) -> bool:
+    if unlanded is not None and commit.sha not in unlanded:
+        return False
     return any(fnmatchcase(name, item) for name in commit.files for item in patterns)
 
 
@@ -636,19 +654,16 @@ def _judged(
     dict[str, list[Regression]],
     dict[str, str],
 ]:
-    """Each changed plan with a Status, the `path::test` names of its rows, its Regression rows, and any changed Hotfix plan text."""
-    from plan_hotfix import is_hotfix_text
-
+    """Each changed plan with a Status, the `path::test` names of its rows, its Regression rows, and its text."""
     found: dict[str, list[tuple[str, str]]] = {}
     fixes: dict[str, list[Regression]] = {}
-    hotfixes: dict[str, str] = {}
+    texts: dict[str, str] = {}
     for path in plan_files(root):
         name = path.relative_to(root).as_posix()
         text = path.read_text() if name in changed else ""
         if plan_status(text) is None:
             continue
-        if is_hotfix_text(text):
-            hotfixes[name] = text
+        texts[name] = text
         try:
             sections = plan_sections(text, allow_placeholders=True)
         except (ValueError, KeyError):
@@ -657,7 +672,7 @@ def _judged(
         found[name] = acceptance_references(sections)
         if (rows := regressions(sections)) is not None:
             fixes[name] = rows
-    return found, fixes, hotfixes
+    return found, fixes, texts
 
 
 def _late_regression(
@@ -698,14 +713,13 @@ def changed_cause(touch: Touch) -> str | None:
 
 
 def _regression_history(
-    root: Path, plans: set[str]
+    root: Path, plans: set[str], head: str = "HEAD"
 ) -> tuple[datetime | None, dict[str, tuple[Commit, str]]]:
     row_pattern = REGRESSION_ROW.replace("[", r"\[").replace("]", r"\]")
     history = _path_history(
         root,
-        "HEAD",
+        head,
         plans | {RULE_FILE},
-        "--format=%x01%H %aI %cI",
         f"-G(^{CAUSE_FIELD}|{row_pattern})",
     )
     rule = None
@@ -716,14 +730,16 @@ def _regression_history(
             and (hook := change.files.get(RULE_FILE)) is not None
             and any(REGRESSION_ROW in line for line in hook.added)
         ):
-            rule = datetime.fromisoformat(change.date.split()[1])
+            rule = change.at(1)
         for plan in change.files.keys() & plans:
             if (cause := changed_cause(change.files[plan])) is not None:
                 causes[plan] = (change, cause)
     return rule, causes
 
 
-def old_fix_plans(branch: Branch, plans: set[str]) -> set[str]:
+def old_fix_plans(
+    branch: Branch, plans: set[str], parsed: dict[str, str] | None = None
+) -> set[str]:
     if not plans:
         return set()
     first = {
@@ -733,24 +749,30 @@ def old_fix_plans(branch: Branch, plans: set[str]) -> set[str]:
     }
     if not first:
         return set()
-    rule, causes = _regression_history(branch.root, set(first))
+    rule, causes = _regression_history(branch.root, set(first), *branch.at)
     if rule is None:
         return set()
     on_branch = {c.sha for c in branch.commits}
     return {
         plan
         for plan, (written, cause) in causes.items()
-        if datetime.fromisoformat(written.date.split()[0]) < rule
+        if written.at(0) < rule
         and (written.sha not in on_branch or written.sha == first[plan])
         and cause
-        == same_cause(
-            plan_sections((branch.root / plan).read_text(), allow_placeholders=True)
+        == (
+            parsed[plan]
+            if parsed is not None
+            else same_cause(
+                plan_sections((branch.root / plan).read_text(), allow_placeholders=True)
+            )
         )
     }
 
 
-def regression_first(branch: Branch, fixes: dict[str, list[Regression]]) -> list[str]:
-    """A fix plan names a Regression test, which lands before the first commit that changes a file the row names; a plan written before the rule is not judged."""
+def regression_first(
+    branch: Branch, fixes: dict[str, list[Regression]], left: list[LateRow]
+) -> list[str]:
+    """A fix plan names a Regression test, which lands before the first commit that changes a file the row names; a plan written before the rule is not judged. `left` gets each refused row."""
     problems: list[str] = []
     missing = {
         plan for plan, rows in fixes.items() if not rows or not all(f for _, f in rows)
@@ -765,7 +787,7 @@ def regression_first(branch: Branch, fixes: dict[str, list[Regression]]) -> list
                     "fix. A change that fixes no bug writes `Same cause: N/A — <reason>`"
                 )
             continue
-        problems += _late_rows(branch, plan, rows)
+        problems += _late_rows(branch, plan, rows, left)
     return problems
 
 
@@ -776,56 +798,42 @@ def _added(branch: Branch, rows: list[Regression]) -> dict[tuple[str, str], int 
     }
 
 
-def _late_rows(branch: Branch, plan: str, rows: list[Regression]) -> list[str]:
+def _late_rows(
+    branch: Branch, plan: str, rows: list[Regression], left: list[LateRow]
+) -> list[str]:
     """Each late row, judged again on the commits that the shipping base lacks; a row that passes keeps the whole range's verdict."""
     added = _added(branch, rows)
     again: dict[tuple[str, str], int | None] | None = None
     late: list[str] = []
     for test, files in rows:
+        judged = branch
         problem = _late_regression(branch, plan, test, files, added)
         if problem and (fresh := branch.unshipped()) is not branch:
             again = _added(fresh, rows) if again is None else again
+            judged = fresh
             problem = _late_regression(fresh, plan, test, files, again)
-        late += [problem] if problem else []
+        if problem:
+            late.append(problem)
+            left.append((problem, judged, plan, test, files))
     return late
 
 
-def _parents(root: Path, plans: dict[str, list[tuple[str, str]]]) -> set[str]:
+def _parents(
+    root: Path, plans: dict[str, list[tuple[str, str]]], head: str = "HEAD"
+) -> set[str]:
     """The parent plans of the changed steps: a step's screens may rest on its parent's mock."""
     from plan_parent import find_plan, parent_name
 
     found: set[str] = set()
     for name in plans:
         try:
-            parent = parent_name(root / name)
+            text = None if head == "HEAD" else judged_text(root, name, head)
+            parent = parent_name(root / name, text)
         except ValueError:
             continue
-        if parent and (path := find_plan(root, parent)):
+        if parent and (path := find_plan(root, parent, head)):
             found.add(path.relative_to(root).as_posix())
     return found
-
-
-def _landed(
-    branch: Branch,
-    hotfixes: dict[str, str],
-) -> tuple[set[str], set[str] | None]:
-    from plan_hotfix import carried, unlanded_commits
-
-    if not hotfixes:
-        return set(), None
-    found_base = unlanded_commits(branch.root, branch.point)
-    if found_base is None:
-        return set(), None
-    merged, unlanded = found_base
-    if all(c.sha in unlanded for c in branch.commits):
-        return set(), None
-    found = {
-        name
-        for name, text in hotfixes.items()
-        if carried(branch.root, branch.point, merged, name, text)
-        and not any(c.sha in unlanded and name in c.files for c in branch.commits)
-    }
-    return found, unlanded
 
 
 def _mock_issues(
@@ -833,11 +841,11 @@ def _mock_issues(
     mocks: list[str],
     patterns: list[str],
     screens: set[str],
-    landed: set[str],
+    unlanded: set[str] | None = None,
 ) -> list[str]:
     if not screens:
         return []
-    problem = mock_first(branch, mocks, patterns, screens, landed)
+    problem = mock_first(branch, mocks, patterns, screens, unlanded)
     return [problem] if problem else []
 
 
@@ -855,44 +863,50 @@ def _order_problems(
     branch: Branch,
     plans: dict[str, list[tuple[str, str]]],
     fixes: dict[str, list[Regression]],
-    hotfixes: dict[str, str],
+    texts: dict[str, str],
     mocks: list[str],
     patterns: list[str],
     screens: set[str],
 ) -> list[str]:
     plan_issues = plan_first(branch, plans)
-    fix_issues = regression_first(branch, fixes)
-    mock_issues = _mock_issues(branch, mocks, patterns, screens, set())
+    left: list[LateRow] = []
+    fix_issues = regression_first(branch, fixes, left)
+    mock_issues = _mock_issues(branch, mocks, patterns, screens)
     if not (plan_issues or fix_issues or mock_issues):
         return []
-    landed, unlanded = _landed(branch, hotfixes)
-    if unlanded is None:
+    from plan_hotfix import landed_work
+
+    landed, unlanded, _ = landed_work(branch, texts)
+    if unlanded is not None:
+        left.clear()
+        extra = branch.only(unlanded)
+        fix_issues = regression_first(extra, _judged_fixes(fixes, landed), left)
+    if left:
+        from plan_order_full import push_row_passes
+
+        for problem, part, plan, test, files in left:
+            if push_row_passes(branch, part, plan, test, files):
+                fix_issues.remove(problem)
+    if not (plan_issues or mock_issues) or (own := branch.own_shas(unlanded)) is None:
         return plan_issues + fix_issues + mock_issues
-    extra = Branch(
-        branch.root, branch.point, [c for c in branch.commits if c.sha in unlanded]
-    )
-    if landed and plan_issues:
-        landed_plans = {k: v for k, v in plans.items() if k in landed}
-        plan_issues = plan_first(branch, plans, skip=landed) + plan_first(
-            extra, landed_plans
-        )
-    fix_issues = regression_first(extra, _judged_fixes(fixes, landed))
-    if landed and mock_issues:
-        mock_issues = _mock_issues(branch, mocks, patterns, screens, landed)
+    if plan_issues:
+        plan_issues = plan_first(branch, plans, branch.only(own))
+    if mock_issues:
+        mock_issues = _mock_issues(branch, mocks, patterns, screens, own)
     return plan_issues + fix_issues + mock_issues
 
 
-def order_problem(root: Path, point: str | None) -> None:
+def order_problem(root: Path, point: str | None, head: str = "HEAD") -> None:
     """Raise when the branch's history shows code or screen code before the plan that covers it."""
     if point is None or point == "HEAD":
         return
-    if not os.environ.get("HARD_ENG_PUSH_REF"):
+    if head != "HEAD" or not os.environ.get("HARD_ENG_PUSH_REF"):
         from plan_order_full import full_order_problem
 
-        full_order_problem(root, point)
+        full_order_problem(root, point, head)
         return
     changed = changed_files(root, point) or set()
-    plans, fixes, hotfixes = _judged(root, changed)
+    plans, fixes, texts = _judged(root, changed)
     if not plans:
         return
     from capture_fresh import ui_patterns
@@ -904,7 +918,7 @@ def order_problem(root: Path, point: str | None) -> None:
         screens = {
             name for name in changed if any(fnmatchcase(name, p) for p in patterns)
         }
-    from plan_features import feature, screen_key
+    from plan_features import feature, screen_key, unplanned_features
 
     features = {name for name in changed if feature(name, root)}
     features |= {name for name in screens if screen_key(name)}
@@ -917,71 +931,27 @@ def order_problem(root: Path, point: str | None) -> None:
         for (path, _), files in rows
         for name in (path, *files)
     }
-    paths = mocks | tests | screens | features | fixed
+    paths = {p for p in mocks | tests | screens | features | fixed if plain_path(p)}
     branch = Branch(root, point, read_history(root, point, paths))
     problems = _order_problems(
-        branch, plans, fixes, hotfixes, sorted(mocks), patterns, screens
+        branch, plans, fixes, texts, sorted(mocks), patterns, screens
     )
     if features:
-        problems += unplanned_features(branch, sorted(mocks), features, patterns)
+        problems += unplanned_features(branch, sorted(mocks), features, patterns, texts)
     if problems:
-        raise ValueError("; ".join(problems))
+        from plan_parent import PlanFaults
+
+        raise PlanFaults(problems, separator="; ")
 
 
-def unplanned_features(
-    branch: Branch, plans: list[str], features: set[str], patterns: list[str]
-) -> list[str]:
-    """The new routes, screens and message flows that the branch's commits add and no row of its plans or their parents names."""
-    from plan_features import routed_screens, unplanned
-
-    root = branch.root
-
-    added = {
-        name: index
-        for index, commit in reversed(list(enumerate(branch.commits)))
-        for name, touch in commit.files.items()
-        if name in features and touch.status == "A"
-    }
-    if not added:
-        return []
-    routed = routed_screens(root, set(added), patterns)
-    text = "\n".join(_rows_text((root / plan).read_text()) for plan in plans)
-    if not unplanned(sorted(added), text, root, routed):
-        return []
-    moved = _moved(root, branch.point)
-    kept = [
-        name
-        for name in sorted(added)
-        if name not in moved and not branch.before_update(added[name])
-    ]
-    return unplanned(kept, text, root, routed)
-
-
-def _moved(root: Path, point: str) -> set[str]:
+def _moved(root: Path, point: str, head: str = "HEAD") -> set[str]:
     """The new paths of files that the branch only moves or renames; a moved screen is no new feature."""
     done = subprocess.run(
         ["git", "-c", "core.quotepath=off", "diff", "--name-status", "-M"]
-        + ["--diff-filter=R", "--no-color", "--no-ext-diff", point, "HEAD"],
+        + ["--diff-filter=R", "--no-color", "--no-ext-diff", point, head, "--"],
         cwd=root,
         capture_output=True,
         text=True,
         check=False,
     )
     return {line.split("\t")[-1] for line in done.stdout.splitlines() if "\t" in line}
-
-
-def _rows_text(text: str) -> str:
-    """The parts of a plan that hold its rows: scope and journeys, source rows, acceptance rows and the design record with its decisions."""
-    try:
-        sections = plan_sections(text, allow_placeholders=True)
-    except (ValueError, KeyError):
-        return text
-    return "\n".join(
-        sections.get(name, "")
-        for name in (
-            "Outcome + scope",
-            "Sources + coverage",
-            "Acceptance + steps",
-            "ux_reference",
-        )
-    )

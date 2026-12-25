@@ -1,4 +1,4 @@
-"""The commands that run no gates: adopt, bloat-audit, bug-audit, ci-usage, hot-paths, live-change, real-service, tool-pins, shard-times, ui-library, text-walls, pr-text, gap-issue, challenge and ship."""
+"""The commands that run no gates: adopt, bloat-audit, bug-audit, candidate, ci-usage, hot-paths, live-change, real-service, spec-run, tool-pins, shard-times, ui-library, parts, text-walls, pr-text, gap-issue, challenge and ship."""
 
 import sys
 import time
@@ -11,7 +11,9 @@ DELIVER_COMMANDS = frozenset(
         "adopt",
         "bloat-audit",
         "bug-audit",
+        "candidate",
         "challenge",
+        "decisions",
         "env-config",
         "local-stack",
         "ship",
@@ -19,7 +21,10 @@ DELIVER_COMMANDS = frozenset(
         "ci-usage",
         "hot-paths",
         "live-change",
+        "parts",
         "real-service",
+        "spec-run",
+        "reuse",
         "tool-pins",
         "shard-times",
         "pr-text",
@@ -60,6 +65,61 @@ def add_nightly_command(add_parser: Callable[..., ArgumentParser]) -> None:
     nightly.add_argument("--out", type=Path, help="Write JSON findings report here")
 
 
+def add_candidate_command(add_parser: Callable[..., ArgumentParser]) -> None:
+    if sys.argv[1:2] not in (["candidate"], ["-h"], ["--help"]):
+        return
+    joining = add_parser(
+        "candidate",
+        help="Join the members onto the base tip on origin in landing order, with no checkout; name each member that does not join the base, or that does not join after the members before it, with the files",
+    )
+    joining.add_argument("--base", required=True, help="The base branch on origin")
+    joining.add_argument(
+        "members", nargs="+", help="Branch or commit names, in landing order"
+    )
+
+
+def add_spec_run_command(add_parser: Callable[..., ArgumentParser]) -> None:
+    if sys.argv[1:2] in (["spec-run"], ["-h"], ["--help"]):
+        running = add_parser(
+            "spec-run",
+            help="Run browser specs that no gate runs; a run that exits 0 is recorded for the head",
+        )
+        running.add_argument(
+            "words",
+            nargs=REMAINDER,
+            help="The spec files; after --, the command that runs them, when it is not the runner of their package",
+        )
+
+
+def add_lookup_commands(add_parser: Callable[..., ArgumentParser]) -> None:
+    add_parser(
+        "decisions",
+        help="Print each Decision line of the plans that holds every given word",
+    ).add_argument("words", nargs="*")
+    add_parser(
+        "hot-paths",
+        help="List known slow patterns in the named files, else the whole repository",
+    ).add_argument("paths", nargs="*")
+
+
+def add_reuse_command(add_parser: Callable[..., ArgumentParser]) -> None:
+    if sys.argv[1:2] in (["reuse"], ["-h"], ["--help"]):
+        reusing = add_parser(
+            "reuse",
+            help="Print reused=true when this job did its work on this tree in an earlier run, else reused=false, for a job's first step",
+        )
+        reusing.add_argument("--job", required=True, help="This job's key: $GITHUB_JOB")
+
+
+def add_parts_command(add_parser: Callable[..., ArgumentParser]) -> None:
+    if sys.argv[1:2] not in (["parts"], ["-h"], ["--help"]):
+        return
+    add_parser(
+        "parts",
+        help="Print the parts and templates of the shared UI library that fit a job in plain words, best first, with use lines and variants",
+    ).add_argument("job", nargs="+", help='Such as "confirm a delete"')
+
+
 def add_deliver_commands(add_parser: Callable[..., ArgumentParser]) -> None:
     add_parser("pre-push", help="Verify the actual commits being pushed")
     add_parser(
@@ -79,16 +139,13 @@ def add_deliver_commands(add_parser: Callable[..., ArgumentParser]) -> None:
     )
     add_parser(
         "tool-pins",
-        help="Report each pinned tool that trails its newest stable release; exit 1 unless a dated hold names it",
+        help="Report each pinned tool or action that trails its newest stable release; exit 1 unless a dated hold names it",
     )
     add_parser(
         "shard-times",
         help="Rewrite hard-eng.shard-times.json from the JUnit files or folders of CI runs",
     ).add_argument("runs", nargs="*", type=Path)
-    add_parser(
-        "hot-paths",
-        help="List known slow patterns in the named files, else the whole repository",
-    ).add_argument("paths", nargs="*")
+    add_lookup_commands(add_parser)
     mutating = add_parser(
         "mutation",
         help="Report changed lines whose tests miss small deliberate bugs",
@@ -144,6 +201,15 @@ def add_deliver_commands(add_parser: Callable[..., ArgumentParser]) -> None:
         metavar="TOKEN",
         help="In the reviewing session: hand in the review on standard input",
     )
+    for flag, text in (
+        ("--send", "Write the open request to a file for a session in another clone"),
+        ("--take", "In another clone: check a request file and print the review task"),
+        (
+            "--receive",
+            "In the asking checkout: record the answer file of the other clone",
+        ),
+    ):
+        by_host.add_argument(flag, metavar="FILE", help=text)
     changing = add_parser(
         "live-change",
         help="Change listed live rows: a dry run, then with --yes apply and compare snapshots; fail and print the undo when a row outside the list changed",
@@ -176,6 +242,10 @@ def add_deliver_commands(add_parser: Callable[..., ArgumentParser]) -> None:
         service.add_argument(
             "words", nargs=REMAINDER, help="After --: the command to run"
         )
+    add_spec_run_command(add_parser)
+    add_reuse_command(add_parser)
+    add_candidate_command(add_parser)
+    add_parts_command(add_parser)
     add_parser(
         "gap-issue", help="File a Hard Eng issue for a check it lacks"
     ).add_argument("text", help="the missing check, described generically")
@@ -217,7 +287,7 @@ def _deliver_audit(root: Path, args: Namespace) -> int | None:
     if args.command == "tool-pins":
         from tool_pins import tool_pins_command
 
-        return tool_pins_command()
+        return tool_pins_command(root)
     if args.command == "shard-times":
         from shards import shard_times_command
 
@@ -242,6 +312,10 @@ def _deliver_audit(root: Path, args: Namespace) -> int | None:
 
 
 def _deliver_service(root: Path, args: Namespace) -> int | None:
+    if args.command == "decisions":
+        from decision_lines import print_decisions
+
+        return print_decisions(root, args.words)
     if args.command == "live-change":
         from live_change import live_change_command
 
@@ -250,15 +324,46 @@ def _deliver_service(root: Path, args: Namespace) -> int | None:
         from real_service import command
 
         return command(args)
+    if args.command == "spec-run":
+        from unrun_tests import spec_run_command
+
+        return spec_run_command(args.words)
     if args.command == "local-stack":
         from local_stack_setup import local_stack_command
 
         return local_stack_command(root, args.action, args.base, args.supabase_status)
+    if args.command == "reuse":
+        from reuse_evidence import reuse_command
+
+        return reuse_command(root, args.job)
+    if args.command == "candidate":
+        from candidate import candidate_command
+
+        return candidate_command(root, args.base, args.members)
+    if args.command == "parts":
+        from ui_parts import parts_command
+
+        return parts_command(root, " ".join(args.job))
     if args.command == "nightly-e2e":
         from nightly_e2e_workflow import run_nightly_command
 
         return run_nightly_command(root, args)
     return None
+
+
+def _deliver_challenge(root: Path, args: Namespace) -> int:
+    if args.send or args.take or args.receive:
+        import challenge_away
+
+        if args.send:
+            return challenge_away.send(root, args.send)
+        if args.take:
+            return challenge_away.take(root, args.take)
+        return challenge_away.receive(root, args.receive)
+    from challenge_host import host_review
+
+    step = (args.local, args.task or "", args.answer or "")
+    return host_review(root, args.base, args.host, step)
 
 
 def deliver(root: Path, args: Namespace, adopt: Callable[[bool], int]) -> int:
@@ -284,10 +389,7 @@ def deliver(root: Path, args: Namespace, adopt: Callable[[bool], int]) -> int:
 
         return file_gap(root, args.text)
     if args.command == "challenge":
-        from challenge_host import host_review
-
-        step = (args.local, args.task or "", args.answer or "")
-        return host_review(root, args.base, args.host, step)
+        return _deliver_challenge(root, args)
     import ship_status
     from tool_setup import ensure_python_runtime
 

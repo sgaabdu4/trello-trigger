@@ -1,12 +1,12 @@
 """GitLab CI workflow generation, blocking validation, and CI runtime checks."""
 
-import math
 import os
 import re
 import shlex
 import subprocess
 import sys
 from collections.abc import Iterator
+from functools import reduce
 from pathlib import Path
 
 from forge import is_gitlab_ci, require_ci_checkout
@@ -26,7 +26,6 @@ GITLAB_GLOBAL_KEYS = frozenset(
         "before_script",
         "after_script",
         "cache",
-        "pages",
         "spec",
     )
 )
@@ -117,10 +116,6 @@ PR_TEXT_COMMAND = (
 )
 
 
-def _budget_minutes(ci_seconds: float) -> int:
-    return max(5, math.ceil(ci_seconds * 2 / 60))
-
-
 def _runner_block(config: GateConfig) -> str:
     from ci_jobs import has_swift
 
@@ -168,9 +163,10 @@ def render_gitlab_ci(
 ) -> str:
     """Render a blocking .gitlab-ci.yml matching Hard Eng's policy and shards."""
     from ci_setup import workflow_extra_tools, workflow_tools
+    from gate_times import job_minutes
     from shards import shard_count
 
-    timeout = _budget_minutes(ci_seconds)
+    timeout = job_minutes(ci_seconds)
     default_tools = " ".join(workflow_tools(root, config))
     extra_tools = " ".join(workflow_extra_tools(root, config))
     shards = shard_count(config)
@@ -694,6 +690,23 @@ def _job_variable_hits(name: str, scope: str, body: dict[object, object]) -> lis
     return hits
 
 
+def _matrix_variable_hits(
+    name: str, scope: str, job: dict[object, object]
+) -> list[str]:
+    """Each entry of `parallel:matrix` sets its names as job variables."""
+    if not isinstance(parallel := job.get("parallel"), dict):
+        return []
+    if _has_unresolved_ref(parallel):
+        return [f"{name}:1 {scope} uses unresolved !reference in parallel: {FIX}"]
+    entries = parallel.get("matrix")
+    return [
+        hit
+        for entry in _flatten_rules(entries if isinstance(entries, list) else [])
+        if isinstance(entry, dict)
+        for hit in _job_variable_hits(name, f"{scope} matrix", {"variables": entry})
+    ]
+
+
 def gitlab_job_items(
     data: dict[object, object],
 ) -> Iterator[tuple[str, dict[object, object]]]:
@@ -752,6 +765,7 @@ def _check_job_hits(
         )
     hits += _job_rules_hits(name, job_name, job)
     hits += _job_variable_hits(name, f"job {job_name}", job)
+    hits += _matrix_variable_hits(name, f"job {job_name}", job)
     raw_before = job.get("before_script", default_before)
     if _has_unresolved_ref(raw_before):
         hits.append(
@@ -814,12 +828,20 @@ def _scan_gitlab_jobs(
     return found, scopes, words
 
 
-def _parse_pipeline(text: str) -> dict[object, object]:
-    """The pipeline mapping with its `!reference` values resolved. Raises ValueError or TypeError with the reason when it does not read, and ImportError without PyYAML."""
+def _joined(first: object, second: object) -> object:
+    """The keys of two included files, where the second one wins below each key."""
+    if not isinstance(first, dict) or not isinstance(second, dict):
+        return second
+    own = {key: _joined(first.get(key), value) for key, value in second.items()}
+    return {**first, **own}
+
+
+def _parse_pipeline(*texts: str) -> dict[object, object]:
+    """The mapping of the pipeline files, a later one over an earlier one, with its `!reference` values resolved. Raises ValueError or TypeError with the reason when it does not read, and ImportError without PyYAML."""
     import yaml
 
     try:
-        raw = _load_gitlab_yaml(text)
+        raw = reduce(_joined, map(_load_gitlab_yaml, texts))
     except yaml.YAMLError as error:
         raise ValueError("cannot be read as YAML") from error
     resolved = _resolve_references(raw, raw) if isinstance(raw, dict) else None
@@ -829,9 +851,13 @@ def _parse_pipeline(text: str) -> dict[object, object]:
 
 
 def gitlab_workflow_hits(
-    name: str, text: str, *, require_sharded: bool = False
+    name: str,
+    text: str,
+    *,
+    require_sharded: bool = False,
+    config: str | Path | None = None,
 ) -> list[str]:
-    """Findings for a .gitlab-ci.yml that runs Hard Eng checks."""
+    """Findings for a .gitlab-ci.yml that runs Hard Eng checks; with a sharded gate, which the caller knows or `config` tells, the join is judged too."""
     try:
         data = _parse_pipeline(text)
     except ImportError:
@@ -871,15 +897,21 @@ def gitlab_workflow_hits(
     )
     if not covered:
         found.append(f"{name}:1 holds no blocking Hard Eng check job: {FIX}")
+    if not found and "--shard" in text and (require_sharded or config):
+        from workflow_blocking import pipeline_job, pipeline_lines
+
+        jobs, stages = _gitlab_jobs(data), data.get("stages")
+        facts = {key: pipeline_job(job, stages) for key, job in jobs.items()}
+        found = pipeline_lines(name, facts, None if require_sharded else config)
     return found
 
 
 def gitlab_pipeline(
-    text: str,
+    *texts: str,
 ) -> tuple[dict[object, object], dict[str, dict[object, object]]] | None:
     """The pipeline with its `!reference` values resolved, and its jobs with `extends` merged; None when it does not read."""
     try:
-        data = _parse_pipeline(text)
+        data = _parse_pipeline(*texts)
     except (ImportError, TypeError, ValueError):
         return None
     return data, _gitlab_jobs(data)

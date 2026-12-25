@@ -7,7 +7,7 @@ from pathlib import Path, PurePosixPath
 
 from generated_marks import generated_sources
 from plans import _is_test as is_test_path
-from project_files import GIT_LISTING, UNOWNED
+from project_files import GIT_LISTING, UNOWNED, name_path
 from ui_css_imports import (
     BUILD_FOLDERS,
     CSS_COMMENT,
@@ -44,12 +44,12 @@ TRANSITION_STEP = (
 )
 COLOUR_STEP = (
     "Use a colour of the theme. A colour that no theme holds changes DESIGN.md: ask the person "
-    "and record their yes in a plan row first, then add it to a theme or token file "
+    "and record their yes in the plan first, then add it to a theme or token file "
     "(a folder or file named theme, token, color, colour or palette, or tailwind.config.*)"
 )
 TOKEN_STEP = (
     "Use an existing @theme colour token. A colour that no token holds changes DESIGN.md: "
-    "ask the person and record their yes in a plan row first, then define --color-<name> in a CSS @theme block"
+    "ask the person and record their yes in the plan first, then define --color-<name> in a CSS @theme block"
 )
 MARKUP_TOKEN_SUFFIXES = (".tsx", ".jsx", ".html", ".vue", ".svelte", ".astro")
 SCRIPT_TOKEN_SUFFIXES = (".ts", ".js")
@@ -302,7 +302,7 @@ class ThemeTokens:
 
 
 def is_theme_path(name: str) -> bool:
-    path = PurePosixPath(name)
+    path = name_path(name)
     parts = (NAME_WORDS.findall(part) for part in path.stem.split("+"))
     return (
         path.name.startswith("tailwind.config.")

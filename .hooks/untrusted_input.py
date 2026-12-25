@@ -9,10 +9,8 @@ from itertools import takewhile
 from pathlib import Path, PurePosixPath
 
 from gate_config import Gate, Group, JsonObject, JsonValue, json_file
-from project_files import JSONC, biome_formatters
 
 OPENING_BRACE = re.compile(r"\{(\s*)")
-TRAILING_COMMA = re.compile(r",(\s*[}\]])")
 
 DECLARATIONS = Path(".hooks/untrusted-input.d.ts")
 CAST_RULE = "--only=nursery/noUnsafeTypeAssertion"
@@ -192,6 +190,8 @@ def validate_biome_typing(command: list[str], language: str) -> None:
 
 
 def jsonc_config(name: str, text: str) -> dict[str, object]:
+    from json_layout import JSONC, TRAILING_COMMA
+
     stripped = JSONC.sub(lambda match: match[1] or "", text)
     try:
         config = json.loads(TRAILING_COMMA.sub(r"\1", stripped))
@@ -429,6 +429,8 @@ def biome_edit(
     entries: tuple[str, ...],
 ) -> str | None:
     """The text with the Hard Eng entries in files.includes; None when they are there."""
+    from json_layout import JSONC
+
     masked = JSONC.sub(lambda match: match[1] or " " * len(match[0]), text)
     top = value_starts(masked, masked.index("{"))
     files = config.get("files")
@@ -488,6 +490,8 @@ def biome_ignores_hooks(root: Path, changes: dict[str, str]) -> None:
     entries = biome_entries(root, changes)
     try:
         config = jsonc_config(name, text)
+        from json_layout import biome_formatters
+
         formatter, own = biome_formatters(root / name, set())
         updated = biome_edit(text, config, {**formatter, **own}, entries)
         if updated is not None:
@@ -674,12 +678,14 @@ def explicit_project(command: list[str]) -> list[str]:
 def validate_typescript(
     root: Path, command: list[str], directory: Path, expected: set[Path], timeout: float
 ) -> None:
+    from gate_times import time_left
+
+    left = time_left(command, timeout)
     compiler = list(takewhile(lambda argument: not argument.startswith("-"), command))
     selected = explicit_project(command)
-    files: set[Path] = set()
-    read: list[Path] = []
+    files, read = set[Path](), list[Path]()
     for project in typescript_projects(root, command, directory):
-        options = shown_config(project_command(command, project), directory, timeout)
+        options = shown_config(project_command(command, project), directory, left())
         target = project or selected
         if (
             not strict_options(options)
@@ -714,7 +720,7 @@ def validate_typescript(
             + (f" and {len(shown) - 3} more" if len(shown) > 3 else "")
             + f". Add the folder of each file to the `include` list of {where}, and remove any `exclude` entry that matches the file"
         )
-    build_composites(root, compiler, selected, directory, timeout)
+    build_composites(root, compiler, selected, directory, left())
 
 
 def build_composites(
@@ -736,10 +742,13 @@ def build_composites(
         for target in referenced(config)
         for reached in project_configs(root, target)
     }
+    from gate_times import time_left
+
+    left = time_left([*compiler, "-b"], timeout)
     composites: list[str] = []
     for config in [config for config in configs if config in read]:
         name = os.path.relpath(config, directory)
-        own = shown_config([*compiler, "-p", name], directory, timeout)
+        own = shown_config([*compiler, "-p", name], directory, left())
         if own.get("composite") is True:
             composites.append(name)
         loose = (
@@ -770,7 +779,7 @@ def build_composites(
         cwd=directory,
         capture_output=True,
         text=True,
-        timeout=timeout,
+        timeout=left(),
         check=False,
     )
     if build.returncode != 0:

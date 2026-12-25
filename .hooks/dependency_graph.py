@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import json
 from collections import deque
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Sequence
+    from collections.abc import Iterable, Mapping, Sequence
 
     from gate_config import Gate, GateConfig, Group
 
@@ -23,6 +24,161 @@ SOURCE_SUFFIXES = {
 def owner_language(by_path: dict[str, Group], name: str) -> str | None:
     matches = [path for path in by_path if Path(name).is_relative_to(path)]
     return by_path[max(matches, key=len)].get("language") if matches else None
+
+
+def inside(group: Group, folder: Group) -> bool:
+    path, parent = PurePosixPath(group["path"]), PurePosixPath(folder["path"])
+    return path == parent or parent in path.parents
+
+
+def related(first: Group, second: Group, reach: dict[str, set[str]]) -> bool:
+    return (
+        inside(first, second)
+        or inside(second, first)
+        or second["path"] in reach.get(first["path"], ())
+        or first["path"] in reach.get(second["path"], ())
+    )
+
+
+def service_grants(
+    root: Path,
+    group: Group,
+    context: tuple[Path, str, dict[tuple[Path, str], Group]] | None = None,
+    shared: Sequence[Gate] | None = None,
+    shared_roles: set[str] | None = None,
+    deno_roles: set[str] | None = None,
+) -> dict[str, list[Gate]]:
+    """Validation grants each role from actual gates. Selected groups keep the same gates."""
+    from project_files import KEPT
+
+    key = ("service grants", str(root), group["path"], group.get("language", ""))
+    cache = KEPT.get("references", {})
+    if context is None:
+        saved = cache.get(key)
+        if isinstance(saved, dict):
+            return saved
+        return {
+            "lockfiles": [
+                gate for gate in group["checks"] if gate.get("role") == "lockfiles"
+            ]
+        }
+    from project_setup import workspace_matches, workspace_members
+    from swift_setup import parent_groups
+
+    directory, language, by_directory = context
+    sources = [group]
+    if language == "deno":
+        from deno_setup import deno_workspace_matches
+
+        matcher = deno_workspace_matches
+        shared_roles = deno_roles if directory == root else None
+        shared = [
+            gate
+            for gate in shared or ()
+            if directory == root and gate["command"][:1] == ["deno"]
+        ]
+    else:
+        matcher = workspace_matches
+    for owner in directory.parents:
+        parent = by_directory.get((owner, language))
+        if parent is not None and matcher(
+            str(directory.relative_to(owner)), workspace_members(owner, language)
+        ):
+            sources.append(parent)
+    if language == "swift":
+        sources.extend(parent_groups(directory, by_directory))
+    grants: dict[str, list[Gate]] = {role: [] for role in shared_roles or ()}
+    for provider in sources:
+        for gate in provider["checks"]:
+            grants.setdefault(gate.get("role", ""), []).append(gate)
+    for gate in shared or ():
+        grants.setdefault(gate.get("role", ""), []).append(gate)
+    cache[key] = grants
+    return grants
+
+
+def gate_failed(group: Group, gate: Gate, failed: set[str]) -> bool:
+    from gate_times import gate_key
+    from project_files import KEPT
+
+    recorded = KEPT.get("references", {}).get(("failed gates",))
+    if isinstance(recorded, list):
+        return any(group is owner and gate is broken for owner, broken in recorded)
+    return gate_key(group, gate, None) in failed
+
+
+def failed_locks(root: Path, groups: list[Group], failed: set[str]) -> set[str]:
+    from process_group import install_key
+
+    if not failed:
+        return set()
+    broken = {
+        id(gate)
+        for group in groups
+        for gate in group["checks"]
+        if gate.get("role") == "lockfiles" and gate_failed(group, gate, failed)
+    }
+    return {
+        install_key(group)
+        for group in groups
+        if broken
+        and any(
+            id(gate) in broken
+            for gate in service_grants(root, group).get("lockfiles", ())
+        )
+    }
+
+
+def setup_block(
+    group: Group, gate: Gate, installs: Mapping[str, bool] | None, locks: set[str]
+) -> str | None:
+    import run_recap
+    from process_group import INSTALL_ROLES, install_key
+
+    key = install_key(group)
+    if key in locks:
+        return run_recap.LOCKFILE
+    if installs is None or installs.get(key) is True:
+        return None
+    if key in installs or any(g.get("role") in INSTALL_ROLES for g in group["checks"]):
+        return run_recap.blocked("install", group, gate)
+    return None
+
+
+def independent_tests(
+    root: Path | None,
+    ordered: list[tuple[Group, Gate]],
+    lock: Gate,
+    waiting: list[int],
+    finished: set[int],
+) -> list[int]:
+    import os
+
+    if root is not None and not os.environ.get("HARD_ENG_PUSH_REF"):
+        kept = [
+            i
+            for i in waiting
+            if ordered[i][1].get("role") in {"lockfiles", "generated", "tests"}
+            and all(
+                gate is not lock
+                for gate in service_grants(root, ordered[i][0]).get("lockfiles", ())
+            )
+        ]
+        from gate_schedule import CI_LEAVES
+
+        # With suites left to CI no tests gate waits here, and a proof still needs the other installs.
+        if kept and (
+            CI_LEAVES.is_set()
+            or any(ordered[i][1].get("role") == "tests" for i in kept)
+        ):
+            if CI_LEAVES.is_set() and len(kept) < len(waiting):
+                print(
+                    "Dependency setup failed; of the remaining checks only the other installs and code generation run."
+                )
+            finished.update(set(waiting).difference(kept))
+            return kept
+    print("Dependency setup failed; remaining checks were not run.")
+    return []
 
 
 def child_groups(group: Group, role: str | None, groups: list[Group]) -> list[Group]:
@@ -348,6 +504,8 @@ def cycle_members(
 
 
 def is_workflow(name: str) -> bool:
+    if ".github" not in name:
+        return False
     path = PurePosixPath(name)
     return path.parent == PurePosixPath(".github/workflows") and path.suffix in {
         ".yml",
@@ -417,6 +575,52 @@ def shared_for(
         )
     ]
     return [*installs, groups[-1]]
+
+
+def gate_entries(text: str | None) -> tuple[dict[str, str], list[tuple[str, str]]]:
+    """Each setting and each package entry of a gates file, as text that ignores key order."""
+    from gate_config import parse_config
+
+    config = parse_config(text or "", require_impact_review=False)
+    settings = {
+        key: json.dumps(value, sort_keys=True)
+        for key, value in config.items()
+        if key != "packages"
+    }
+    return settings, [
+        (f"{group['path']}", json.dumps(group, sort_keys=True))
+        for group in config["packages"]
+    ]
+
+
+def changed_entries(root: Path, base: str) -> set[str] | str:
+    """The packages whose own gates file entries changed, or why every package must be checked."""
+    from gate_config import GateConfig
+    from project_files import git_file, kept_text
+
+    name = "hard-eng.gates.json"
+    unreadable = (KeyError, OSError, TypeError, ValueError)
+    try:
+        settings_before, before = gate_entries(git_file(root, base, name))
+    except unreadable:
+        return f"{name} cannot be read at the base."
+    try:
+        settings, after = gate_entries(kept_text(root / name))
+    except unreadable:
+        return f"{name} cannot be read."
+    keys = settings_before.keys() | settings.keys()
+    if moved := [k for k in keys if settings_before.get(k) != settings.get(k)]:
+        return f"{name} changes a setting of every package: {', '.join(sorted(moved))}."
+    if unknown := keys - GateConfig.__annotations__.keys():
+        return f"{name} holds a setting with no package scope: {', '.join(sorted(unknown))}."
+    old, new = dict(before), dict(after)
+    if gone := old.keys() - new.keys():
+        return f"{name} no longer lists {', '.join(sorted(gone))}."
+    changed = {path for path, entry in after if old.get(path) != entry}
+    same_order = [path for path, _ in after if path in old] == [p for p, _ in before]
+    if not changed or not same_order or len(new) != len(after):
+        return f"{name} changes how every package is checked."
+    return changed
 
 
 def readers_above(by_path: dict[str, Group], name: str, nearest: str) -> set[str]:

@@ -21,7 +21,7 @@ FORMS = (
     "`- <item>: In scope — <exact words from the Acceptance + steps line that "
     "names and proves it>`, `- <item>: Later — user|client, <place of the "
     "decision>`, `- <item>: Proposal — <your own rule, limit or exclusion>; yes — "
-    "user|client, <place of the answer>` or `- <item>: Open — <question for the "
+    'user|client, <place of the answer>, "<their words>"` or `- <item>: Open — <question for the '
     f"client or the user>`. {OWNER_FORMS}"
 )
 ROWS = (
@@ -107,9 +107,22 @@ def row_error(row: str, acceptance: list[str], blockers: str) -> str | None:
                 "`Handoff: Approval` (`Clarification` while an `Open` row "
                 "waits), copy the proposal of this row into Blockers as a "
                 f"question and ask the user. {ASK}. After a yes, add `; yes — "
-                "user|client, <place of the answer>`"
+                'user|client, <place of the answer>, "<their words>"`'
             )
     return None
+
+
+ANGLED_LINK = re.compile(r"<(https?://[^\s<>]+)>")
+
+
+def real_place(answer: str) -> bool:
+    """False when the place of the answer is a placeholder or says that the answer is still to come."""
+    from decision_lines import NOT_GIVEN, normal
+
+    place = ANGLED_LINK.sub(r"\1", answer.partition(",")[2])
+    return not (
+        "<" in place or "todo" in normal(place).split() or NOT_GIVEN.search(place)
+    )
 
 
 def records_yes(sections: dict[str, str], name: str) -> bool:
@@ -123,42 +136,11 @@ def records_yes(sections: dict[str, str], name: str) -> bool:
                 mark
                 and proposal.strip()
                 and decided(answer)
+                and real_place(answer)
                 and name in row[:at] + proposal
             ):
                 return True
     return False
-
-
-EDIT_REFUSAL = (
-    "HE-UI-SOURCE: this change edits DESIGN.md, the source of the fonts, colours and sizes of the screens. "
-    "Drop the edit when it changes no token, value or rule: labels and screen text live in the code. "
-    "Or use a value that DESIGN.md already holds. "
-    "Or ask the person, then record their yes in a row of Sources + coverage in a plan of this branch: "
-    "`- <item>: Proposal — <the change to DESIGN.md>; yes — user, <place of the answer>`"
-)
-
-
-def edit_refusals(root: Path, changed: set[str]) -> list[str]:
-    """The refusal of a change to DESIGN.md in a project whose token rules read it (one that lists `ui_paths`), unless a plan changed in the same branch records the person's yes; a push judges the range since the last push, so the plans are read over the whole branch."""
-    from gate_config import changed_files
-    from shipping import ShippingError, load_policy
-
-    try:
-        policy = load_policy(root, required=False)
-    except ShippingError:
-        return []
-    if policy is None or not policy["ui_paths"]:
-        return []
-    point = plans.default_branch_point(root)
-    for name in sorted(changed | ((point and changed_files(root, point)) or set())):
-        path = root / name
-        if plans.is_plan_path(Path(name)) and path.is_file():
-            sections, _ = plans._parse_sections(
-                path.read_text(errors="replace"), allow_placeholders=True
-            )
-            if records_yes(sections, "DESIGN.md"):
-                return []
-    return [EDIT_REFUSAL]
 
 
 def standing_words(plan: Path) -> str:
@@ -200,6 +182,134 @@ def coordinator_errors(
     return []
 
 
+ISSUE_REFERENCE = re.compile(r"(?<![^\s\[(*_])#([0-9]+)(?![^\s.,;:!?\])*_])")
+ISSUE_PATH = re.compile(r"/(?:issues|pull)/([0-9]+)(?![a-zA-Z0-9-])")
+URL_START = re.compile(r"https?://")
+SENTENCE_END = ".,;:!?"
+TRAILING_MARKS = SENTENCE_END + "]>*_\"'"
+
+
+def bare_url_target(text: str) -> str:
+    target = text.rstrip(TRAILING_MARKS)
+    if not target.endswith(")"):
+        return target
+    depth = end = 0
+    for index, char in enumerate(target, 1):
+        if char == "(":
+            depth += 1
+        elif char == ")" and depth:
+            depth -= 1
+        elif char in TRAILING_MARKS or char == ")":
+            continue
+        end = index
+    return target[:end]
+
+
+def issue_number(match: re.Match[str], *, bare: bool) -> int | None:
+    after = match.string[match.end() :]
+    if after.startswith(",") and ISSUE_PATH.match(after, 1):
+        after = ""
+    if bare:
+        after = after.rstrip(SENTENCE_END)
+    elif after.startswith("/") and len(after) > 1:
+        after = ""
+    return None if after else int(match[1])
+
+
+def cite_target(target: str, found: list[int | None]) -> None:
+    from rule_files import destination_path
+
+    paths = ISSUE_PATH.finditer(destination_path(target))
+    found.extend([issue_number(match, bare=False) for match in paths] or [None])
+
+
+def mask_links(line: str, found: list[int | None]) -> str:
+    from rule_files import link_spans
+
+    rest = []
+    pos = 0
+    for start, end, target in link_spans(line):
+        if start >= pos:
+            rest.append(line[pos:start])
+            cite_target(target, found)
+            pos = end
+    return " ".join([*rest, line[pos:]])
+
+
+def citations(text: str, place: str, problems: list[str]) -> list[int | None]:
+    """One number per issue citation and None per document citation."""
+    if "#" not in text and "/" not in text and "[" not in text and "]" not in text:
+        return []
+    found: list[int | None] = []
+
+    def mask_path(match: re.Match[str]) -> str:
+        found.append(issue_number(match, bare=True))
+        return "/"
+
+    text = text.replace("`", "")
+    if "[" in text:
+        text = "\n".join(mask_links(line, found) for line in text.splitlines())
+    if "](" in text:
+        problems.append(
+            f"{place}: write each link on one line as `[label](target)`, with no title"
+        )
+    for word in text.split():
+        plain, *urls = URL_START.split(word)
+        for url in urls:
+            cite_target(bare_url_target(url), found)
+        plain = plain.lstrip("<\"'").rstrip(TRAILING_MARKS + ")")
+        plain = ISSUE_PATH.sub(mask_path, plain)
+        found.extend(map(int, ISSUE_REFERENCE.findall(plain)))
+    return found
+
+
+def request_only_errors(acceptance: str, lines: list[str]) -> list[str]:
+    problems: list[str] = []
+    rows: list[str] = []
+    for line in lines:
+        if line.startswith(("- ", "* ", "+ ")):
+            rows.append(line[2:])
+        elif rows and "](" in line.replace("`", ""):
+            rows[-1] += "\n" + line
+    cited: set[int | None] = set()
+    for name, texts in (
+        ("Acceptance + steps line", acceptance.splitlines()),
+        ("coverage row", rows),
+    ):
+        for number, line in enumerate(texts, 1):
+            cited.update(citations(line, f"{name} {number}", problems))
+    if len(cited - {None}) > 1:
+        problems.append("the request is not the only source")
+    if None in cited:
+        problems.append("a linked document is a source; name it on the `Sources:` line")
+    if rows:
+        problems.append(
+            "`Sources: N/A` holds no rows; delete the rows, or name each "
+            "source on the `Sources:` line"
+        )
+    return problems
+
+
+def entry_errors(lines: list[str], entries: list[str]) -> list[str]:
+    problems: list[str] = []
+    texts = entries.copy()
+    start = next(i for i, line in enumerate(lines) if line.startswith("Sources:"))
+    for line in lines[start + 1 :]:
+        if line.startswith(("Reviewer:", "Deliverables:", "- ", "* ", "+ ")):
+            break
+        if texts and "](" in line.replace("`", ""):
+            texts[-1] += "\n" + line
+    counts = [
+        len(citations(entry, f"Sources: entry {index}", problems))
+        for index, entry in enumerate(texts, 1)
+    ]
+    if any(count > 1 for count in counts):
+        problems.append(
+            "an entry names one source one time; give each source its own entry"
+        )
+    return problems
+
+
 def form_errors(sections: dict[str, str], plan: Path | None = None) -> list[str]:
     part = sections.get(SECTION, "")
     lines = [line.strip() for line in part.splitlines()]
@@ -212,7 +322,6 @@ def form_errors(sections: dict[str, str], plan: Path | None = None) -> list[str]
         for name in LINES
     }
     sources = found["Sources"]
-    rows = [line[2:].strip() for line in lines if line.startswith(("- ", "* ", "+ "))]
     if not part.strip():
         return [
             (
@@ -225,14 +334,8 @@ def form_errors(sections: dict[str, str], plan: Path | None = None) -> list[str]
             )
         ]
     if len(sources) == 1 and sources[0].startswith("N/A — "):
-        if rows:
-            return [
-                (
-                    "`Sources: N/A` holds no rows; delete the rows, or name each "
-                    "source on the `Sources:` line"
-                )
-            ]
-        return []
+        return request_only_errors(sections.get("Acceptance + steps", ""), lines)
+    rows = [line[2:].strip() for line in lines if line.startswith(("- ", "* ", "+ "))]
     missing_lines = [
         f"needs one '{name}:' line: {wanted}"
         for name, wanted in LINES.items()
@@ -242,7 +345,7 @@ def form_errors(sections: dict[str, str], plan: Path | None = None) -> list[str]
         return missing_lines
     entries = [entry.strip() for entry in split_outside(sources[0]) if entry.strip()]
     unread = [entry for entry in entries if not read_state(entry)]
-    problems: list[str] = []
+    problems = entry_errors(lines, entries)
     if unread:
         problems.append(
             f"source '{unread[0][:60]}' is not read in full; read the parts that you have not read, and change "

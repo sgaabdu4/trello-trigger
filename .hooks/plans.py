@@ -2,19 +2,35 @@
 
 import re
 import subprocess
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from pathlib import Path, PurePosixPath
 
 from gate_config import SOURCE_FILE, TEST_FOLDERS, changed_files, regular_files
 from generated_marks import listed_with_blobs
-from plan_parent import carried_by_steps, design_notice, scope_problem
-from project_files import GIT_LISTING, KEPT, NIGHTLY_UNCONFIGURED, keep
+from plan_parent import (
+    PlanFaults,
+    carried_by_steps,
+    design_notice,
+    draft_errors,
+    each_stage,
+    fault_entries,
+    judged_plans,
+    names_seen,
+    read_plan,
+    scope_problem,
+    split_outside_code,
+)
+from project_files import GIT_LISTING, KEPT, NIGHTLY_UNCONFIGURED, keep, left_out
 
 BACKTICKED_TEXT = re.compile(r"`([^`]+)`")
 SMALL_SIZE = "Size: small ("
+PLANNING_PASS = (
+    "Hard Eng: planning checks passed — ready for build within the authorized scope."
+)
 QUICK_PASS = (
     "Hard Eng: quick checks passed; the full check runs the tests and the other gates."
 )
+NO_GATES = "Hard Eng: 0 gates ran"
 STATIC_PASS = (
     "Hard Eng: static checks passed; the quick check runs format, lint and types, "
     "and the full check runs the tests."
@@ -71,26 +87,19 @@ def is_plan_path(path: Path) -> bool:
 CAPTURES = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".pdf", ".mp4", ".mov", ".webm"}
 
 
-def plan_files(root: Path) -> list[Path]:
-    return list(keep("listings", ("plan_files", str(root)), lambda: _plan_files(root)))
+def plan_files(root: Path, env: dict[str, str] | None = None) -> list[Path]:
+    key = ("plan_files", str(root))
+    return list(keep("listings", key, lambda: _plan_files(root, env)))
 
 
-def _plan_files(root: Path) -> list[Path]:
-    names = subprocess.check_output(
-        [
-            *GIT_LISTING,
-            "ls-files",
-            "-z",
-            "--cached",
-            "--others",
-            "--exclude-standard",
-            "--",
-            ":(icase)plan.md",
-            ":(icase,glob)features/**/plan.md",
-        ],
-        cwd=root,
-        text=True,
-    )
+def _plan_files(root: Path, env: dict[str, str] | None) -> list[Path]:
+    listing = ("ls-files", "-z", "--cached", "--others", "--exclude-standard", "--")
+    places = (":(icase)plan.md", ":(icase,glob)features/**/plan.md", *left_out())
+    if env is None:
+        command = [*GIT_LISTING, *listing, *places]
+        names = subprocess.check_output(command, cwd=root, text=True)
+    else:
+        names = _git_output(root, *GIT_LISTING[1:], *listing, *places, env=env)
     return [
         root / name
         for name in sorted(set(names.split("\0")) - {""})
@@ -100,8 +109,9 @@ def _plan_files(root: Path) -> list[Path]:
     ]
 
 
-def plan_folders(root: Path) -> set[Path]:
-    return {path.parent.relative_to(root) for path in plan_files(root)} - {Path(".")}
+def plan_folders(root: Path, head: str = "HEAD") -> set[Path]:
+    plans = judged_plans(root, head)
+    return {path.parent.relative_to(root) for path in plans} - {Path(".")}
 
 
 def is_plan_capture(name: str, folders: set[Path]) -> bool:
@@ -133,28 +143,28 @@ def report_stage(
     quick: bool = False,
     static: bool = False,
     ran: int = 1,
+    others: tuple[list[str], list[str], list[str], list[str], bool] | None = None,
 ) -> None:
     from gate_schedule import CI_LEAVES
+    from gate_times import STOP_LOOK
 
     owed = CI_LEAVES.owed if CI_LEAVES.is_set() else ()
     if failed:
-        where = f" in {', '.join(sorted(gates))}" if gates else ""
+        from run_recap import recap
+
+        where = recap(gates, others)
         print(f"Hard Eng: verification failed{where}; the next stage is blocked.")
         return
-    if ran == 0:
-        print("Hard Eng: 0 gates ran; no gate verified this change.")
+    if STOP_LOOK == ["passed"]:
+        print(f"Hard Eng: gates run in this look: {ran}; plan stage: {stage}.")
+    elif ran == 0:
+        print(f"{NO_GATES}; no gate verified this change.")
     elif stage == "Ready":
-        print(
-            "Hard Eng: planning checks passed — ready for build within the authorized scope."
-        )
+        print(PLANNING_PASS)
     elif stage == "Complete" and not owed:
-        print(
-            STATIC_PASS
-            if static
-            else QUICK_PASS
-            if quick
-            else "Hard Eng: build checks passed — ready for ship; remote delivery is not verified by this check."
-        )
+        from plan_runs import complete_line
+
+        print(STATIC_PASS if static else QUICK_PASS if quick else complete_line())
     if owed:
         print(f"Hard Eng: no gate failed here; owed to CI: {', '.join(owed)}.")
 
@@ -187,7 +197,7 @@ def _collect(errors: list[str], check: Callable[[], object], prefix: str = "") -
     try:
         check()
     except ValueError as error:
-        errors.append(f"{prefix}{error}")
+        errors.extend(prefix + entry for entry in fault_entries(error))
 
 
 def proof(content: str, allowed: set[str]) -> None:
@@ -197,10 +207,10 @@ def proof(content: str, allowed: set[str]) -> None:
         if result not in allowed:
             errors.append(f"plan Result {result!r} must be one of {sorted(allowed)}")
     except ValueError as error:
-        errors.append(str(error))
+        errors.extend(fault_entries(error))
     _collect(errors, lambda: evidence_field(content, "Evidence"))
     if errors:
-        raise ValueError("; ".join(errors))
+        raise PlanFaults(errors, separator="; ")
 
 
 def evidence_field(content: str, name: str) -> str:
@@ -230,7 +240,7 @@ def _parse_sections(
         errors.append("plan contains unfilled template placeholders")
     if not TITLE_LINE.search(content):
         errors.append("plan needs a title")
-    parts = SECTION_HEADING.split(content + "\n")
+    parts = split_outside_code(SECTION_HEADING, content + "\n")
     headings = [heading.strip() for heading in parts[1::2]]
     sections = dict(zip(headings, parts[2::2]))
     for heading in SECTIONS:
@@ -255,7 +265,7 @@ def _parse_sections(
 def plan_sections(content: str, *, allow_placeholders: bool = False) -> dict[str, str]:
     sections, errors = _parse_sections(content, allow_placeholders=allow_placeholders)
     if errors:
-        raise ValueError("; ".join(errors))
+        raise PlanFaults(errors, separator="; ")
     return sections
 
 
@@ -328,22 +338,6 @@ def split_rule_line(line: str) -> tuple[str, str, str, str]:
     return label, verdict, text, problem if dash else "needs a dash after the verdict"
 
 
-def judged_plan_controls(
-    content: str, plan: Path | None, age: Callable[[], bool] | None
-) -> None:
-    """A plain `Controls: None — reason` line needs no part checks, so the Stop path loads no new module for it."""
-    lines = [x for x in content.splitlines() if x.startswith("Controls:")]
-    if (
-        len(lines) == 1
-        and lines[0].startswith("Controls: None — ")
-        and lines[0][17:18].strip()
-    ):
-        return
-    from plan_controls import judged_controls, plan_root
-
-    judged_controls(content, plan and plan_root(plan), age)
-
-
 def ux_proof(
     content: str,
     *,
@@ -354,7 +348,7 @@ def ux_proof(
     from plan_runs import ux_proof_errors
 
     if errors := ux_proof_errors(content, legacy=legacy, age=age, plan=plan):
-        raise ValueError("; ".join(errors))
+        raise PlanFaults(errors, separator="; ")
 
 
 def readiness_errors(
@@ -375,7 +369,7 @@ def readiness_errors(
             else:
                 ux_proof(sections[name], legacy=legacy, age=age, plan=plan)
         except ValueError as error:
-            errors.append(f"{name}: {error}")
+            errors.extend(f"{name}: {entry}" for entry in fault_entries(error))
     from plan_coverage import coverage_errors
     from plan_runs import run_errors
 
@@ -408,50 +402,39 @@ def draft_handoff(sections: dict[str, str]) -> tuple[str | None, str | None, lis
     return handoff, blockers, errors
 
 
-def _draft_errors(content: str) -> tuple[list[str], bool]:
-    """What stops a Draft plan, and whether that leaves it unfinished."""
-    try:
-        sections = plan_sections(content, allow_placeholders=True)
-        handoff, blockers, errors = draft_handoff(sections)
-        if handoff == "Approval":
-            try:
-                plan_sections(content)
-            except ValueError as error:
-                errors.append(str(error))
-            errors.extend(readiness_errors(sections))
-        if not errors and handoff == "Clarification":
-            return [f"waiting for: {blockers}"], False
-        if errors:
-            return errors, True
-        errors = ["approval handoff prepared; authorization remains outside this plan"]
-        if blockers and not no_blockers(blockers):
-            errors.append(f"decisions to resolve: {blockers}")
-        return errors, False
-    except ValueError as error:
-        return [str(error)], True
-
-
-def planning_feedback(root: Path, changed: set[str]) -> tuple[str, bool]:
-    paths = plan_files(root)
-    selected = [path for path in paths if str(path.relative_to(root)) in changed]
-    messages = []
+def planning_feedback(
+    root: Path, changed: set[str], pushed: Collection[str] = ()
+) -> tuple[str, bool]:
+    """The notice of the Draft plans, and whether one holds the turn; a waiting plan that is not in `changed` or in the session's own `pushed` files is only counted."""
+    paths = {str(path.relative_to(root)): path for path in plan_files(root)}
+    selected = changed.intersection(paths)
+    messages: list[str] = []
+    waiting: list[str] = []
     unfinished = False
-    for path in selected or paths:
-        content = path.read_text()
+    for name, path in paths.items():
+        own = name in changed or name in pushed
+        if selected and not own:
+            continue
+        content = read_plan(path)
         if plan_status(content) != "Draft":
             continue
-        errors, stuck = _draft_errors(content)
-        if stuck and not selected:
+        errors, stuck = draft_errors(content)
+        if stuck and name not in changed:
             from change_size import held_by_base
 
-            if held_by_base(root, path):
+            if selected or held_by_base(root, path):
                 continue
-        unfinished |= (noted := design_notice(root, path, errors, stuck))[1]
-        messages.append(f"{path.relative_to(root)}: {noted[0]}")
-    notice = (
-        "Hard Eng: Planning incomplete — " + " | ".join(messages) if messages else ""
-    )
-    return notice, unfinished
+        noted, holds = design_notice(root, path, errors, stuck)
+        if holds or own:
+            unfinished |= holds
+            messages.append(f"{name}: {noted}")
+        else:
+            waiting.append(name)
+    if messages:
+        return "Hard Eng: Planning incomplete — " + " | ".join(messages), unfinished
+    shown = ", ".join(waiting[:3]) + (", …" if len(waiting) > 3 else "")
+    text = f"Hard Eng: plans that wait for an answer, outside this session's open changes: {len(waiting)} ({shown})"
+    return text if waiting else "", False
 
 
 def build_in_progress(root: Path, changed: set[str]) -> bool:
@@ -515,16 +498,16 @@ def validate_plan(
     """Unchanged Complete plans predate later rules such as the E2E field."""
     from plan_runs import active_plan_errors
 
-    content = path.read_text()
+    content = read_plan(path)
     sections, errors = _parse_sections(content)
     try:
         status = header_status(content)
     except ValueError as error:
-        errors.append(str(error))
-        raise ValueError("; ".join(errors)) from error
+        errors.extend(fault_entries(error))
+        raise PlanFaults(errors, separator="; ") from error
     if status not in STAGES:
         errors.append("plan Status must be Draft, Ready or Complete")
-        raise ValueError("; ".join(errors))
+        raise PlanFaults(errors, separator="; ")
     if status == "Draft":
         if sections.get("Decisions + authorization", "").strip():
             errors.extend(draft_handoff(sections)[2])
@@ -535,8 +518,15 @@ def validate_plan(
             )
         )
     if errors:
-        raise ValueError("; ".join(errors))
+        raise PlanFaults(errors, separator="; ")
     return status
+
+
+def plain_path(raw: str) -> bool:
+    """Whether a row word is a path that Git takes: not empty, no leading `/` and no `..` part; any other word is prose."""
+    return (
+        bool(raw) and not raw.startswith("/") and ".." not in PurePosixPath(raw).parts
+    )
 
 
 def line_references(line: str) -> list[tuple[str, str]]:
@@ -557,6 +547,8 @@ def acceptance_references(sections: dict[str, str]) -> list[tuple[str, str]]:
 
 def acceptance_tests(
     sections: dict[str, str],
+    *,
+    late: bool = False,
 ) -> tuple[list[tuple[str, str]], set[str]]:
     """Each acceptance checkbox names its `path::test` or requirement ID, or N/A — reason."""
     from requirement_registry import REQUIREMENT_ID
@@ -574,22 +566,9 @@ def acceptance_tests(
                 f"a requirement ID or N/A — reason:{line[:80]}"
             )
         requirements |= named
-    if missing_lines:
-        raise ValueError("; ".join(missing_lines))
+    if missing_lines and not late:
+        raise PlanFaults(missing_lines, separator="; ")
     return acceptance_references(sections), requirements
-
-
-def untested_requirements(root: Path, requirements: set[str]) -> list[str]:
-    from requirement_registry import registry_entries, requirement_tests
-
-    entries, _ = registry_entries(root)
-    tests = requirement_tests(root)
-    return sorted(
-        requirement
-        for requirement in requirements
-        if entries.get(requirement, ("retired",))[0] == "retired"
-        or requirement not in tests
-    )
 
 
 def _validate_target(root: Path, content: str) -> None:
@@ -601,14 +580,14 @@ def _validate_target(root: Path, content: str) -> None:
 
 
 def _validate_ready_shipping(root: Path, path: Path) -> None:
-    if DELIVERY_TARGET_FIELD.search(content := path.read_text()):
+    if DELIVERY_TARGET_FIELD.search(content := read_plan(path)):
         _validate_target(root, content)
 
 
 def _validate_complete_shipping(
     root: Path, path: Path, age: Callable[[], bool], *, edited: bool = True
 ) -> None:
-    content = path.read_text()
+    content = read_plan(path)
     if DELIVERY_TARGET_FIELD.search(content):
         _validate_target(root, content)
         return
@@ -629,7 +608,7 @@ def _validate_complete_shipping(
 
 
 def plan_stage(root: Path, path: Path, changed: set[str], base: str) -> str:
-    from plan_tests import claimed_tests, missing_tests
+    from plan_tests import named_test_problem
 
     try:
         edited = str(path.relative_to(root)) in changed
@@ -637,25 +616,15 @@ def plan_stage(root: Path, path: Path, changed: set[str], base: str) -> str:
         status = validate_plan(path, changed=edited, age=age)
         scope_problem(root, path, changed, base)
         if status == "Complete" and edited:
-            sections = plan_sections(path.read_text())
-            references, requirements = acceptance_tests(sections)
-            named = {"acceptance": references, **claimed_tests(sections)}
-            for line, found in named.items():
-                if missing := missing_tests(root, found):
-                    raise ValueError(
-                        f"{line} names tests that do not exist: " + ", ".join(missing)
-                    )
-            if untested := untested_requirements(root, requirements):
-                raise ValueError(
-                    "acceptance names unknown, retired or untested requirements: "
-                    + ", ".join(untested)
-                )
+            named_test_problem(root, plan_sections(read_plan(path)))
         if status == "Complete":
             _validate_complete_shipping(root, path, age, edited=edited)
         elif status == "Ready":
             _validate_ready_shipping(root, path)
     except ValueError as error:
-        raise ValueError(f"{path.relative_to(root)}: {error}") from error
+        from plan_parent import stage_faults
+
+        raise stage_faults(root, path, error) from error
     return status
 
 
@@ -672,9 +641,21 @@ def _is_test(path: PurePosixPath) -> bool:
     return bool(TEST_FOLDERS.intersection(path.parts[:-1])) or is_test_name(path)
 
 
-def _git_output(root: Path, *args: str, env: dict[str, str] | None = None) -> str:
+def _git_output(
+    root: Path,
+    *args: str,
+    env: dict[str, str] | None = None,
+    answers: tuple[int, ...] = (0,),
+) -> str:
+    """Git's output in `root`; through the guarded runner when `env` is given, where an exit in `answers` other than 0 raises `CalledProcessError`."""
+    if args[0] == "diff" and args[-1] == "--":
+        args = (*args, *left_out())
+    if env is not None:
+        from worktree_guard import guarded_output
+
+        return guarded_output(["git", *args], root, env, answers)
     return subprocess.check_output(
-        ["git", *args], cwd=root, env=env, text=True, stderr=subprocess.DEVNULL
+        ["git", *args], cwd=root, text=True, stderr=subprocess.DEVNULL
     )
 
 
@@ -684,40 +665,41 @@ def held_text(
     try:
         if env is None:
             return _git_output(root, "show", f"{reference}:{name}")
-        if not _git_output(
-            root, "ls-tree", "-z", "--full-tree", reference, "--", name, env=env
-        ):
-            return None
-        return _git_output(root, "show", f"{reference}:{name}", env=env)
-    except (subprocess.CalledProcessError, OSError) as error:
-        if env is not None:
-            raise ValueError(f"Cannot read {name} at {reference}: {error}") from error
+        from worktree_guard import guarded_text
+
+        return guarded_text(root, reference, name, env)
+    except (subprocess.CalledProcessError, OSError):
         return None
 
 
-def origin_default(root: Path) -> str:
+def judged_text(root: Path, name: str, head: str = "HEAD") -> str:
+    """The work-tree text of a plan, or its text at `head` when a caller names that commit."""
+    if head != "HEAD":
+        return _git_output(root, "show", f"{head}:{name}")
+    return read_plan(root / name)
+
+
+def origin_default(root: Path, env: dict[str, str] | None = None) -> str:
     """The remote's default branch as this clone last saw it, with no network call; empty when it saw none."""
-    seen = subprocess.run(
-        ["git", "symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD"],
-        cwd=root,
-        capture_output=True,
-        text=True,
-        check=False,
-    ).stdout.strip()
+    name = ("symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD")
+    try:
+        seen = _git_output(root, *name, env=env, answers=(0, 1)).strip()
+    except (subprocess.CalledProcessError, OSError):
+        seen = ""
     return seen.removeprefix("origin/")
 
 
 def release_references(
-    root: Path, *, shipping_base: str | None = None
+    root: Path, *, shipping_base: str | None = None, env: dict[str, str] | None = None
 ) -> tuple[str, ...]:
     if shipping_base is not None:
         return f"origin/{shipping_base}", shipping_base
-    return keep(
-        "references", ("release_references", str(root)), lambda: _references(root)
-    )
+    given = [] if env is None else [env]  # A released judge takes no `env` here.
+    key = ("release_references", str(root))
+    return keep("references", key, lambda: _references(root, *given))
 
 
-def _references(root: Path) -> tuple[str, ...]:
+def _references(root: Path, env: dict[str, str] | None = None) -> tuple[str, ...]:
     from shipping import ShippingError, load_policy
 
     try:
@@ -727,7 +709,9 @@ def _references(root: Path) -> tuple[str, ...]:
     if policy:
         return f"origin/{policy['base']}", policy["base"]
     try:
-        local = _git_output(root, "config", "--get", "init.defaultBranch").strip()
+        local = _git_output(
+            root, "config", "--get", "init.defaultBranch", env=env, answers=(0, 1)
+        ).strip()
     except (subprocess.CalledProcessError, OSError):
         local = "master"  # Git's own default when init.defaultBranch is unset.
     return "origin/main", "main", "origin/HEAD", local
@@ -738,38 +722,35 @@ def default_branch_point(
 ) -> str | None:
     if protected is not None:
         shipping_base, env = protected
-        return _point(root, env, shipping_base)
+        return _point(root, env, shipping_base)[0]
+    return point_and_reference(root)[0]
+
+
+def point_and_reference(root: Path) -> tuple[str | None, str]:
     return keep("references", ("branch_point", str(root)), lambda: _point(root))
 
 
 def _point(
     root: Path, env: dict[str, str] | None = None, shipping_base: str | None = None
-) -> str | None:
-    for reference in release_references(root, shipping_base=shipping_base):
+) -> tuple[str | None, str]:
+    for reference in release_references(root, shipping_base=shipping_base, env=env):
         try:
-            return _git_output(root, "merge-base", "HEAD", reference, env=env).strip()
+            point = _git_output(
+                root, "merge-base", "HEAD", reference, env=env, answers=(0, 1, 128)
+            )
+            return point.strip(), reference
         except (subprocess.CalledProcessError, OSError):
             continue
-    return None
+    return None, ""
 
 
-def design_edit_refusals(root: Path, changed: set[str], empty: bool) -> list[str]:
-    if empty or "DESIGN.md" not in changed:
-        return []
-    from plan_coverage import edit_refusals
+def note_targets(root: Path, base: str | None, stage: str | None, quick: bool) -> None:
+    """The full Ready check names each changed plan whose target stops at the PR."""
+    if stage == "Ready" and not quick:
+        from ship_scope import target_notes
 
-    return edit_refusals(root, changed)
-
-
-def plan_stages(
-    root: Path, applicable: list[Path], scope: tuple[set[str], str], asks_size: bool
-) -> dict[Path, str]:
-    """The stage of each plan; a plan that the change does not hold is named as another task's when it fails."""
-    from plan_parent import each_stage
-
-    return each_stage(
-        applicable, lambda path: plan_stage(root, path, *scope), OTHER_PLAN * asks_size
-    )
+        for note in target_notes(root, base):
+            print(note, flush=True)
 
 
 class ScopeError(ValueError):
@@ -822,7 +803,11 @@ def validate_plans(
             raise ValueError(
                 "repository changes need an applicable PLAN.md; use the HE Plan template"
             )
-        statuses = plan_stages(root, applicable, (changed, base or "HEAD"), asks_size)
+        statuses = each_stage(
+            applicable,
+            lambda path: plan_stage(root, path, changed, base or "HEAD"),
+            OTHER_PLAN * asks_size,
+        )
         reached = any(
             STAGES.index(status) >= STAGES.index(stage) for status in statuses.values()
         )
@@ -882,19 +867,6 @@ def accepted_decisions(root: Path) -> list[tuple[str, str, list[str]]]:
     return found
 
 
-def matched_decisions(root: Path, names: list[str]) -> dict[str, str]:
-    """ADR path to its title and Decision text, for each Accepted ADR whose prefix a name starts with."""
-    matched = {}
-    for name, content, prefixes in accepted_decisions(root):
-        if any(file.startswith(prefix) for file in names for prefix in prefixes):
-            title = content.splitlines()[0].lstrip("# ")
-            decision = DECISION_SECTION.search(content)
-            matched[name] = (
-                f"{title} ({name})\n{decision[1].strip() if decision else ''}"
-            )
-    return matched
-
-
 def validate_decisions(root: Path, base: str | None = None) -> None:
     point = base or default_branch_point(root) or "HEAD"
     changed = changed_files(root, point)
@@ -918,9 +890,8 @@ def validate_decisions(root: Path, base: str | None = None) -> None:
     if accepted := accepted_decisions(root):
         before: list[str] = []
         try:
-            before = _git_output(
-                root, "ls-tree", "-r", "--name-only", "-z", point
-            ).split("\0")
+            listed = _git_output(root, "ls-tree", "-r", "--name-only", "-z", point)
+            before = names_seen(listed.split("\0"))
         except (subprocess.CalledProcessError, OSError):
             pass
         now = regular_files(root, listed_with_blobs(root))[1]

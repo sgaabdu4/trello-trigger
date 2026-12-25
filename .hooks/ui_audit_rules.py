@@ -678,7 +678,7 @@ HTML_COMMENT = re.compile(r"<!--[\s\S]*?-->")
 JOIN_BREAK = re.compile(r"[<>?]|\s:\s|\w\s*=(?!=)")
 WAY_OUT = (
     "Use a font or colour that DESIGN.md already holds, or ask the person "
-    "and record their yes in a plan row first (a DESIGN.md change)"
+    "and record their yes in the plan first (a DESIGN.md change)"
 )
 
 
@@ -760,11 +760,11 @@ def line_of(text: str, at: int) -> int:
 
 def blanked(text: str) -> str:
     """The text with each comment cut out and its line breaks kept, so a line number stays true."""
-    from ui_exempt import COMMENT
+    from ui_exempt import COMMENT, kept_string
 
     return HTML_COMMENT.sub(
         lambda hit: "\n" * hit[0].count("\n"),
-        COMMENT.sub(lambda hit: hit["string"] or "\n" * hit[0].count("\n"), text),
+        COMMENT.sub(lambda hit: kept_string(hit) or "\n" * hit[0].count("\n"), text),
     )
 
 
@@ -884,7 +884,7 @@ def faint_findings(
                     f"{name}:{number}: faint text ({hit[0]}) reads at best {best:.2f}:1 "
                     f"on the DESIGN.md colours, under {need:g}:1. "
                     f"Use a solid DESIGN.md text colour, or ask the person and record their yes "
-                    f"in a plan row first (a DESIGN.md change)"
+                    f"in the plan first (a DESIGN.md change)"
                 )
     return found
 
