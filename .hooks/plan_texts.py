@@ -4,7 +4,42 @@ import subprocess
 from collections.abc import Sequence
 from pathlib import Path
 
+from plan_parent import outside_code
 from plans import is_plan_path
+from project_files import keep
+
+
+def held_plans(root: Path, head: str) -> list[Path]:
+    """The plans that the commit `head` holds."""
+    return list(
+        keep(
+            "listings",
+            ("held_plans", str(root), head),
+            lambda: _listed_plans(root, head),
+        )
+    )
+
+
+def _listed_plans(root: Path, head: str) -> list[Path]:
+    listed = subprocess.check_output(
+        ["git", "ls-tree", "-r", "-z", "--full-tree", head], cwd=root, text=True
+    )
+    entries = (entry.split("\t", 1) for entry in listed.split("\0") if entry)
+    return sorted(
+        root / name
+        for meta, name in entries
+        if meta.startswith("100") and is_plan_path(Path(name))
+    )
+
+
+def held_changed(root: Path, point: str, head: str) -> set[str]:
+    """The files that differ between `point` and the commit `head`."""
+    listed = subprocess.check_output(
+        ["git", "diff", "--name-only", "--no-renames", "-z", point, head, "--"],
+        cwd=root,
+        text=True,
+    )
+    return set(listed.split("\0")) - {""}
 
 
 def batch_git_texts(root: Path, specs: Sequence[str]) -> dict[str, str]:
@@ -127,15 +162,8 @@ def _decline_lines(text: str) -> list[tuple[int, str]]:
     """Each `Review declined:` line outside fenced code blocks, as `(line_number, body)`."""
     prefix = "Review declined:"
     found: list[tuple[int, str]] = []
-    fence = ""
-    for number, raw in enumerate(text.replace("\r\n", "\n").split("\n"), 1):
+    for number, raw in outside_code(text):
         stripped = raw.lstrip()
-        if stripped.startswith(("```", "~~~")):
-            mark = stripped[:3]
-            fence = "" if fence == mark else fence or mark
-            continue
-        if fence:
-            continue
         line = stripped.lstrip("-*+ ").strip()
         if line.startswith(prefix):
             found.append((number, line.removeprefix(prefix).strip()))

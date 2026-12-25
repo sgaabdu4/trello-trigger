@@ -12,8 +12,9 @@ from typing import cast
 
 from gate_config import DEBT_FILE, WAITING_ASK, Gate, Group
 from project_files import GIT_LISTING, git_file, read_project_file
-from scan_findings import SEMGREP_FELL_BACK, SEMGREP_NO_SUMMARY
+from scan_findings import SEMGREP_STOPPED, scan_unjudged
 
+JUDGED = "judged.txt"
 WORD_CHARACTER = re.compile(r"\w")
 DIGIT_RUN = re.compile(r"\d+")
 COUNTED_WORDS = re.compile(r"(?<!\w)N((?: \w+){1,2})")
@@ -37,7 +38,7 @@ NEVER_FINDINGS = re.compile(
 )
 # Rule headers about secrets and switched-off checks; the empty header is a setup step.
 NEVER_RULES = frozenset(
-    {"HE-NO-SWITCH-OFF", "CI secret upload", "CI production deploy", ""}
+    {"HE-NO-SWITCH-OFF", "CI secret upload", "CI production deploy", "CI reuse", ""}
 )
 PRS = 10
 ADOPT = "`python3 .hooks/hard-eng.py adopt`"
@@ -109,8 +110,11 @@ OUTPUT_REPORTS = {None, "import-linter", "performance-junit"}
 PLACED_REPORTS = frozenset({"fallow", "dart-decimate"})
 OUTPUTS: dict[str, str] = {}
 RAN: dict[str, bool] = {}
+# Each blocked coverage reader: the tests gate that failed, and what its preview found when one ran.
+BLOCKED: dict[str, tuple[str, Counter[str] | None]] = {}
 LATE: list[tuple[Path, str]] = []
 AFTER_RUN: list[bool] = []
+HELD: list[tuple[list[str], list[str], list[str], ValueError]] = []
 UNREADABLE = "unreadable report"
 
 
@@ -135,22 +139,9 @@ def unrecordable_performance(root: Path, group: Group, gate: Gate, output: str) 
     return has_skipped_performance_tests(root / group["path"] / relative, report_type)
 
 
-def scan_unjudged(output: str) -> bool:
-    return SEMGREP_FELL_BACK in output or SEMGREP_NO_SUMMARY in output
-
-
 def unjudged(root: Path, group: Group, gate: Gate, output: str) -> bool:
     """A failure that says the check itself was not made in full; it is never an old finding to keep."""
     return scan_unjudged(output) or unrecordable_performance(root, group, gate, output)
-
-
-def held(
-    old: dict[str, Counter[str]] | None, key: str, output: str
-) -> dict[str, Counter[str]]:
-    """The recorded lines of a gate whose scan could not be judged in this run; they stay as they are."""
-    if old is None or key not in old or not scan_unjudged(output):
-        return {}
-    return {key: Counter(dict(sorted(old[key].items())))}
 
 
 def never_recorded(found: Counter[str]) -> int:
@@ -200,7 +191,13 @@ def real_lines(root: Path, group: Group, gate: Gate, output: str) -> list[str]:
         from debt_update import biome_lines
 
         cleaned = biome_lines(root, group, gate, cleaned)
-    return [line for line in cleaned if line and not RUNNER_LINES.match(line)]
+    return [
+        line
+        for line in cleaned
+        if line
+        and not line.startswith(SEMGREP_STOPPED)
+        and not RUNNER_LINES.match(line)
+    ]
 
 
 def may_run_biome(command: list[str]) -> bool:
@@ -373,6 +370,22 @@ def parse(debt: object) -> Record:
     )
 
 
+def holds_record_only(path: Path) -> bool:
+    """The file is the debt record and nothing else: each field is one of the record's own with the value it keeps, and no key comes twice."""
+
+    def once(pairs: list[tuple[str, object]]) -> dict[str, object]:
+        if len(found := dict(pairs)) != len(pairs):
+            raise ValueError("a key comes twice")
+        return found
+
+    try:
+        data = json.loads(path.read_text(), object_pairs_hook=once)
+        kept: dict[str, object] = json.loads(parse(data).text())
+    except (OSError, ValueError, RecursionError):
+        return False
+    return cast("dict[str, object]", data).items() <= kept.items()
+
+
 def conflicted(root: Path) -> bool:
     path = root / DEBT_FILE
     return path.is_file() and any(
@@ -398,6 +411,16 @@ def load_record(root: Path) -> Record | None:
 def base_record(root: Path, base: str) -> Record | None:
     text = git_file(root, base, DEBT_FILE)
     return None if text is None else parse(json.loads(text))
+
+
+def repair_counts(root: Path, tip: str) -> bool:
+    """The record of the base counts a fix there; a record that cannot be read counts as one."""
+    from debt_change import own_record
+
+    try:
+        return own_record(root, tip) is not None
+    except ValueError:
+        return True
 
 
 def changed_gate_paths(root: Path, base: str) -> set[str] | None:
@@ -510,7 +533,8 @@ def print_new(
 
 def judge_later(root: Path, base: str) -> bool:
     """With no scaffold proof the check runs its gates first; the judge then takes the findings of the changed gates that run held."""
-    RAN.clear()
+    for held in (RAN, BLOCKED):
+        held.clear()
     LATE[:] = [(root, base)]
     return False
 
@@ -524,12 +548,43 @@ def judging_job(shard: str | None) -> bool:
     return shard_scope(shard) == "rest"
 
 
+def rules_proof(root: Path, base: str | None) -> str | None:
+    """The commit and the base that a proof of judged rules names; None when the base is no full commit name, which can move between two jobs, or Git sees a change that the commit does not hold."""
+    from project_files import clean_tree
+
+    if not base or len(base) not in (40, 64) or base.strip("0123456789abcdef"):
+        return None
+    state = clean_tree(root)
+    return f"{state[0]} {base}\n" if state and state[1] else None
+
+
+def mark_rules(root: Path, base: str | None, changed: set[str]) -> None:
+    """Leave the proof that the rest job judged the rules of this commit and passed; a run whose scans left the unchanged files out leaves none."""
+    from shards import leave_mark
+    from whole_project import whole_scan
+
+    if whole_scan(changed) and (proof := rules_proof(root, base)):
+        leave_mark(root, "rest", JUDGED, proof)
+
+
+def rules_judged(root: Path, base: str | None) -> bool:
+    """Whether the downloaded files hold the proof of the rest job for this commit and base."""
+    from shards import KEPT
+
+    try:
+        kept = (root / KEPT / "rest" / JUDGED).read_text()
+    except (OSError, UnicodeDecodeError):
+        return False
+    return kept == rules_proof(root, base)
+
+
 def judged_late(
     adopt: Callable[..., int],
     failed: list[str],
     shard: str | None,
     root: Path,
     base: str | None,
+    refused: tuple[list[str], list[str]] = ([], []),
 ) -> bool:
     """The deferred judge of this check's update PR, after its own run; the check reports its own failed gates."""
     asked = LATE[:]
@@ -540,10 +595,20 @@ def judged_late(
     AFTER_RUN.append(shard == "rest")
     try:
         return bool(adopt(judged=base))
+    except ValueError as error:
+        HELD[:] = [(kept, *refused, error)]
+        raise
     finally:
         LATE.clear()
         AFTER_RUN.clear()
         failed[:] = kept
+
+
+def show_held(error: Exception) -> None:
+    if HELD and (held := HELD.pop())[3] is error:
+        from run_recap import raised
+
+        raised(*held)
 
 
 def judge(root: Path, group: Group, gate: Gate, failed: bool, output: str) -> bool:
@@ -553,6 +618,8 @@ def judge(root: Path, group: Group, gate: Gate, failed: bool, output: str) -> bo
     if debt is None or gate.get("role") in NEVER or unjudged(root, group, gate, output):
         return failed
     current = fingerprints(root, group, gate, output) if failed else Counter()
+    if failed and not current:
+        return True
     if timers := never_recorded(current):
         print(
             f"FAIL {gate['name']} @ {group['path']}: {timers} zero-delay or next-frame calls are never recorded as old findings; fix each as its message says"
@@ -600,6 +667,7 @@ def settled_run(
     judged: str | None = None,
 ) -> None:
     """Run the gates; when they fixed files, record what the fixed code still fails with. A counted PR whose record holds no gate line runs none, since it can add none. `judged`: the base CI judges an update against."""
+    from debt_blocked import start_recording
     from debt_change import Waiting, recording_base, refuse_new_debt
 
     base = refuse_new_debt(root, judged)
@@ -607,6 +675,7 @@ def settled_run(
         before, updating, merged = recording_base(root, base, update)
     except Waiting:
         return
+    start_recording(root, updating)
     current = before if merged or conflicted(root) else load_record(root)
     if current is not None and not current.gates and before and not updating:
         return
@@ -614,11 +683,15 @@ def settled_run(
         from debt_update import enable_send_limits
 
         enable_send_limits(root)
+    from gate_times import second_run
+
     before = worktree(root)
     run()
     if worktree(root) != before:
-        OUTPUTS.clear()
-        run()
+        for held in (OUTPUTS, BLOCKED):
+            held.clear()
+        with second_run():
+            run()
 
 
 def recorded_gates(
@@ -629,6 +702,8 @@ def recorded_gates(
     old: dict[str, Counter[str]] | None,
 ) -> tuple[dict[str, Counter[str]], list[str], Counter[str]]:
     """The gate lines to record, the gates that cannot be recorded, and the new lines left out per gate."""
+    from debt_unmatched import held, says_nothing
+
     gates: dict[str, Counter[str]] = {}
     refused = []
     left_out: Counter[str] = Counter()
@@ -637,17 +712,14 @@ def recorded_gates(
             key = f"{group['path']}/{gate['name']}"
             if key not in failed:
                 continue
-            found = fingerprints(root, group, gate, outputs.get(key, ""))
+            output = outputs.get(key, "")
+            found = fingerprints(root, group, gate, output)
             ruff = ruff_check(gate["command"]) >= 0
             current = debtable(found, ruff)
-            if (
-                not recordable(gate)
-                or not current
-                or UNREADABLE in current
-                or unjudged(root, group, gate, outputs.get(key, ""))
-            ):
+            unread = says_nothing(root, group, gate, found, output)
+            if unread or not recordable(gate) or not current:
                 refused.append(key)
-                gates.update(held(old, key, outputs.get(key, "")))
+                gates.update(held(old, key, unread))
                 continue
             left_out[key] = never_recorded(found)
             if old is not None:
@@ -670,7 +742,14 @@ def record(
     update: bool = False,
 ) -> int:
     """An install, an update or the first PR after an update records what it finds; another PR only drops lines that are gone and counts itself."""
-    from debt_change import UPDATE_ALONE, Waiting, beside_other_work, recording_base
+    from debt_blocked import report_blocked
+    from debt_change import (
+        UPDATE_ALONE,
+        Waiting,
+        beside_other_work,
+        recording_base,
+        subject_step,
+    )
     from plans import default_branch_point
 
     base = default_branch_point(root)
@@ -691,6 +770,7 @@ def record(
     )
     from gate_times import STOPPED_AT_LIMIT
 
+    report_blocked(groups if ran is None else ran, updating and head is not None)
     first: list[str] = refused if head is None else []
     if blocked := first + sorted((STOPPED_AT_LIMIT & failed) - set(first)):
         print(
@@ -698,16 +778,20 @@ def record(
         )
         return 1
     if beside_other_work(root, base, before, updating, new):
-        print(UPDATE_ALONE)
+        print(UPDATE_ALONE + (subject_step(root, base) if base else ""))
         return 1
     if updating and before and base is not None:
         from debt_change import release_lines_only
 
         release_lines_only(root, base, new, before, left_out)
+    from debt_schedule import base_note, recorded_schedules
+    from debt_unmatched import show_unrecorded
+
     new.schedules = recorded_schedules(root, base, new, before, head, updating)
     if base is None and head is not None:
         print(f"No base branch was found, so this PR is not counted in {DEBT_FILE}.")
-    return written(root, new, +left_out)
+    show_unrecorded(root, (groups, outputs), head, new, left_out, refused)
+    return written(root, new, +left_out, base_note(root, base))
 
 
 def derived(
@@ -720,17 +804,16 @@ def derived(
     scan_rules: bool = True,
 ) -> tuple[Record, list[str], Counter[str], Counter[str], list[str]]:
     """The lines `adopt` records on this tree plus unrecordable rule counts and setup notes; an update keeps the head's lines of each gate it did not run or cannot record."""
+    from debt_blocked import update_lines
     from debt_rules import known_rule_lines
 
-    groups, ran = run
     gates, refused, left_out = recorded_gates(
-        root, groups, *found, None if limit is None else limit.gates
+        root, run[0], *found, None if limit is None else limit.gates
     )
     if refused and head is None:
         return Record(gates, {}), refused, left_out, Counter(), []
     if head is not None and limit is None:
-        for key in [*refused, *(gate_keys(groups) - gate_keys(ran))]:
-            gates.update({key: head.gates[key]} if key in head.gates else {})
+        update_lines(root, run, found[0], gates, refused, head)
     rules, rule_counts, notes = (
         known_rule_lines(root, base, limit, left_out)
         if scan_rules
@@ -747,49 +830,13 @@ def gate_keys(groups: list[Group]) -> set[str]:
     }
 
 
-def recorded_schedules(
-    root: Path,
-    base: str | None,
-    new: Record,
-    before: Record | None,
-    head: Record | None,
-    updating: bool,
-) -> list[tuple[int, int]]:
-    """The schedules `adopt` writes: an update or the PR that records a waiting mark keeps each and starts one for its lines; another PR counts itself."""
-    if before is not None and base is not None and (updating or before.pending):
-        if not updating or no_change(root, base):
-            return added_schedule(new, before)
-        from debt_change import _clean_env_fix, first_record_kind
-
-        kind = first_record_kind(root, base)
-        if kind == "sole" or (kind == "env" and _clean_env_fix(root, base, new)):
-            return added_schedule(new, before)
-        added = sum(growth(new, before).values())
-        return counted_schedules(head or new, before, True, added)[0]
-    from debt_change import keeps_schedules
-
-    if (
-        before is not None
-        and base is not None
-        and (no_change(root, base) or keeps_schedules(root, base))
-    ):
-        return before.schedules
-    if before is not None:
-        return before.counted()
-    if head is not None and head.pending:
-        return added_schedule(new, head)
-    if base is None and head is not None:
-        return head.schedules
-    return new.schedules
-
-
 def added_schedule(new: Record, before: Record) -> list[tuple[int, int]]:
     """An update keeps the running schedules and starts one for the lines it adds."""
     added = sum(growth(new, before).values())
     return before.schedules + ([(added, 0)] if added else [])
 
 
-def written(root: Path, new: Record, left_out: Counter[str]) -> int:
+def written(root: Path, new: Record, left_out: Counter[str], note: str) -> int:
     path = root / DEBT_FILE
     if not new.lines():
         path.unlink(missing_ok=True)
@@ -798,7 +845,7 @@ def written(root: Path, new: Record, left_out: Counter[str]) -> int:
         path.write_text(new.text())
         allowed = new.allowed()
         print(
-            f"Recorded {new.lines()} old findings in {DEBT_FILE}; at most {allowed} may stay after this PR."
+            f"Recorded {new.lines()} old findings in {DEBT_FILE}; at most {allowed} may stay after this PR.{note}"
         )
         if new.lines() > allowed:
             print(f"Fix {new.lines() - allowed} more of them in this PR.")
@@ -810,65 +857,11 @@ def written(root: Path, new: Record, left_out: Counter[str]) -> int:
     return 0
 
 
-def counted_schedules(
-    current: Record, before: Record, updating: bool, added: int
-) -> tuple[list[tuple[int, int]], bool]:
-    """The schedules this change must hold, and whether it holds them: each base schedule counted once more, plus those an update in the change started."""
-    n = len(before.schedules)
-    expected, old, new = before.counted(), current.schedules[:n], current.schedules[n:]
-    kept = len(old) == n and all(
-        total == want and prs >= least
-        for (total, prs), (want, least) in zip(old, expected, strict=True)
-    )
-    started = sum(total for total, _ in new) >= added if updating else not new
-    if not kept or not started:
-        return (old if kept else expected) + (
-            [(added, 0)] if updating and added else []
-        ), False
-    return old + new, True
-
-
-def schedule_problems(
-    current: Record,
-    before: Record,
-    updating: bool = False,
-    added: int = 0,
-    base: str = "",
-) -> list[str]:
-    """A counted PR leaves at most each schedule's lines less a tenth for each PR counted since that schedule started, rounded up."""
-    schedules, kept = counted_schedules(current, before, updating, added)
-    allowed, count = Record({}, {}, schedules).allowed(), current.lines()
-    if count > allowed:
-        return [
-            f"HE-DEBT-SHRINK-ONLY: this PR must bring {DEBT_FILE} to at most {allowed} lines, a tenth fewer of each schedule's lines, rounded up; it holds {count}. Fix {count - allowed} more recorded findings, then run {ADOPT}"
-        ]
-    if not kept:
-        behind = any(
-            prs < theirs
-            for (_, prs), (_, theirs) in zip(current.schedules, before.schedules)
-        )
-        step = (
-            f"{base} has counted more PRs since this branch took its record; merge {base}, run {ADOPT}, commit"
-            if behind and base
-            else f"run {ADOPT} to drop the fixed lines and count it"
-        )
-        return [f"HE-DEBT-SHRINK-ONLY: {DEBT_FILE} does not count this PR; {step}"]
-    return []
-
-
-class RuleFindings(ValueError):
-    """Rule findings of a change, with the changed paths that the check still needs."""
-
-    def __init__(self, message: str, changed: set[str]) -> None:
-        super().__init__(message)
-        self.changed = changed
-
-
 def checked_rules(
     root: Path, base: str | None, screens: bool, quick: bool, stage: str | None
 ) -> tuple[set[str], list[str]]:
     """#1074: in the full check, rule findings and debt problems wait until the gates have run; only an unreadable gate or debt file, a bad base and a waiting mark stop first. The quick check stops at once. The debt rule judges a follow-up update push from its branch point; the changed-line rules keep `base`."""
-    from comments import validate_rules
+    from comments import RuleFindings, validate_rules
 
     if quick:
         require_shrink(root, debt_point(root, base), full=False)
@@ -882,7 +875,7 @@ def checked_rules(
     try:
         changed = validate_rules(root, base, screens, full=True, stage=stage)
     except RuleFindings as found:
-        changed, rule_errors = found.changed, [str(found)]
+        changed, rule_errors = found.changed, found.entries
     if not pending:
         refused = _debt_refusals(root, base, current)
     return changed, [*refused, *rule_errors]
@@ -941,14 +934,17 @@ def waiting_problems(
 def _shrink_at_base(
     root: Path, base: str | None, current: Record, full: bool
 ) -> list[str]:
-    from debt_change import received_base, record_problems
+    from debt_change import received_base, record_problems, subject_step
 
     before, updating = received_base(root, base)
     if base is not None and not updating:
         found = waiting_problems(root, base, current, before)
         if found is not None:
             return found
-    return record_problems(root, base, current, before, updating, full)
+    problems = record_problems(root, base, current, before, updating, full)
+    if problems and updating and base and (step := subject_step(root, base)):
+        problems[-1] = f"{problems[-1].rstrip('.')}.{step}"
+    return problems
 
 
 def shrink_problems(

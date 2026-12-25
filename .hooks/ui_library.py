@@ -4,7 +4,7 @@ import re
 from fnmatch import fnmatchcase
 from pathlib import Path
 
-from ui_exempt import COMMENT
+from ui_exempt import COMMENT, kept_string
 
 BASE_ELEMENTS = ("button", "input", "select", "textarea", "dialog")
 _NAMES = "|".join(BASE_ELEMENTS)
@@ -16,6 +16,7 @@ def base_element_hits(lines: list[tuple[int, str]]) -> list[tuple[int, str]]:
     return [
         (number, f"<{hit[1]}" if hit[1] else f"createElement('{hit[3]}')")
         for number, text in lines
+        if "<" in text or "createElement" in text
         for hit in BASE_ELEMENT.finditer(text)
     ]
 
@@ -41,6 +42,8 @@ LAYOUT_ROLES = {
     "detail dialog": ("DetailDialog", "DetailModal"),
 }
 FIXED_ROLES = {**CONTROL_ROLES, **LAYOUT_ROLES}
+# The parts of shadcn/ui whose last word looks like a layout role: a pop-over, and the text of the current crumb.
+NO_LAYOUT_ROLE = ("HoverCard", "BreadcrumbPage")
 COMPONENT_EXPORT = re.compile(
     r"^export\s+(?:default\s+)?(?:async\s+)?(?:function|const|class)\s+([A-Z]\w*)",
     re.MULTILINE,
@@ -48,8 +51,14 @@ COMPONENT_EXPORT = re.compile(
 SCRIPT_EXPORT = re.compile(
     r"^export\s+(?:async\s+)?(?:function|const|class)\s+(\w+)", re.MULTILINE
 )
+TYPE_PARAMETERS = r"<(?:[^<>]|<(?:[^<>]|<(?:[^<>]|<[^<>]*>)*>)*>)*>"
+LINE_PARAMETERS = TYPE_PARAMETERS.replace("[^<>]", r"[^<>\n]")
+DART_MODIFIERS = "base|final|interface"
+KOTLIN_MODIFIERS = "public|internal|private|inline|expect"
 DART_PART = re.compile(
-    r"^class\s+([A-Z]\w*)(?:<[^>]+>)?\s+extends\s+\w*Widget\b", re.MULTILINE
+    rf"^(?:(?:{DART_MODIFIERS})[ \t]+)?class\s+([A-Z]\w*)(?:{TYPE_PARAMETERS})?"
+    r"\s+extends\s+(?:(?P<prefix>\w+)\.)?\w*Widget\b",
+    re.MULTILINE,
 )
 FILE_PARTS = (".vue", ".svelte", ".astro")
 NATIVE_PART_FILES = (".swift", ".kt")
@@ -60,8 +69,8 @@ SWIFT_PART = re.compile(
 )
 KOTLIN_PART = re.compile(
     r"^(?P<notes>(?:@[\w.]+(?:\((?:[^()]|\([^()]*\))*\))?\s+)+)"
-    r"(?P<mods>(?:(?:public|internal|private|inline)[ \t]+)*)"
-    r"fun[ \t]+(?:<[^<>\n]*>[ \t]+)?(?:[A-Z][\w.]*(?:<[^<>\n]*>)?\.)?(?P<name>[A-Z]\w*)[ \t]*\(",
+    rf"(?P<mods>(?:(?:{KOTLIN_MODIFIERS})[ \t]+)*)"
+    rf"fun[ \t]+(?:{LINE_PARAMETERS}[ \t]+)?(?:[A-Z][\w.]*(?:{LINE_PARAMETERS})?\.)?(?P<name>[A-Z]\w*)[ \t]*\(",
     re.MULTILINE,
 )
 COMPONENT_NAME = re.compile(r"[A-Z][A-Za-z0-9]*")
@@ -96,7 +105,14 @@ def _declarations(name: str) -> re.Pattern[str] | None:
 
 def _code(text: str) -> str:
     return COMMENT.sub(
-        lambda hit: '""' if hit["string"] else "", MULTILINE_STRING.sub('""', text)
+        lambda hit: '""' if kept_string(hit) else "", MULTILINE_STRING.sub('""', text)
+    )
+
+
+def _pdf_prefix(prefix: str | None, code: str) -> bool:
+    """Whether this import prefix names the PDF package, whose widgets draw no screen."""
+    return prefix is not None and bool(
+        re.search(rf"import\s+['\"]package:pdf/[^'\"]*['\"]\s+as\s+{prefix}\b", code)
     )
 
 
@@ -104,6 +120,11 @@ def _declared(name: str, code: str) -> list[tuple[str, int]]:
     pattern = _declarations(name)
     if pattern is None:
         return []
+    if name.endswith((".tsx", ".jsx", ".js")) and "export" in code:
+        from ui_exports import exported_later
+
+        held = [(hit[1], hit.start()) for hit in pattern.finditer(code)]
+        return sorted(held + exported_later(code), key=lambda part: part[1])
     if pattern is KOTLIN_PART:
         return [
             (hit["name"], hit.start())
@@ -112,7 +133,19 @@ def _declared(name: str, code: str) -> list[tuple[str, int]]:
             and not PREVIEW.search(hit["notes"])
             and "private" not in hit["mods"]
         ]
-    return [(hit[1], hit.start()) for hit in pattern.finditer(code)]
+    return [
+        (hit[1], hit.start())
+        for hit in pattern.finditer(code)
+        if pattern is not DART_PART or not _pdf_prefix(hit["prefix"], code)
+    ]
+
+
+def _body_elsewhere(name: str, text: str, part: str) -> bool:
+    """Whether the Kotlin part is an `expect` function: its `actual` bodies are in other files, so this file cannot show what it renders."""
+    return name.endswith(".kt") and any(
+        hit["name"] == part and "expect" in hit["mods"]
+        for hit in KOTLIN_PART.finditer(_code(text))
+    )
 
 
 def library_parts(name: str, text: str) -> list[str]:
@@ -136,14 +169,25 @@ def parts_by_language(files: dict[str, str]) -> dict[str, dict[str, list[str]]]:
     return found
 
 
+def component_files(
+    by_language: dict[str, dict[str, list[str]]],
+) -> dict[tuple[str, str], list[str]]:
+    """The files that hold each component, by language and name; a name that is no component name and a file that holds none are left out."""
+    return {
+        (language, part): named
+        for language in sorted(by_language)
+        for part, names in sorted(by_language[language].items())
+        if COMPONENT_NAME.fullmatch(part)
+        and (named := [n for n in names if not n.endswith(NO_COMPONENT_FILES)])
+    }
+
+
 def part_findings(files: dict[str, str]) -> list[str]:
     by_language = parts_by_language(files)
     found = [
         f"UI library: {len(named)} library files hold a part named {part} ({', '.join(named)}). Merge them into one part or rename one"
-        for language in sorted(by_language)
-        for part, names in sorted(by_language[language].items())
-        if COMPONENT_NAME.fullmatch(part)
-        and len(named := [n for n in names if not n.endswith(NO_COMPONENT_FILES)]) > 1
+        for (_, part), named in component_files(by_language).items()
+        if len(named) > 1
     ]
     for language, parts in sorted(by_language.items()):
         found += _role_findings(language, parts, files)
@@ -151,6 +195,8 @@ def part_findings(files: dict[str, str]) -> list[str]:
 
 
 def _layout_role_of(part: str) -> str | None:
+    if part.endswith(NO_LAYOUT_ROLE):
+        return None
     best: tuple[int, str] | None = None
     for role, words in LAYOUT_ROLES.items():
         for word in words:
@@ -195,6 +241,8 @@ def _role_findings(
 
     def builds_on(part: str, holders: set[str]) -> bool:
         for name in parts[part]:
+            if _body_elsewhere(name, files[name], part):
+                return True
             if name not in file_renders:
                 file_renders[name] = _file_renders(name, files[name], render)
             if (file_renders[name].get(part, set()) & holders) - {part}:

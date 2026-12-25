@@ -5,9 +5,10 @@ import re
 import stat
 import subprocess
 from pathlib import Path
-from typing import NotRequired, TypedDict
+from typing import NotRequired, Required, TypedDict
 
 from dependency_graph import (
+    changed_entries,
     cycle_members,
     dependency_review_guidance,
     expand_dependents,
@@ -22,12 +23,11 @@ from project_files import (
     GIT_LISTING,
     KEPT,
     SOURCE_FILE,
-    biome_formatters,
     gate_input_names,
     group_locks,
-    json_text,
     keep,
     kept_text,
+    left_out,
     parse_project_text,
     project_names,
     read_project_file,
@@ -48,19 +48,9 @@ BASE_FIRST = "A fix in tracked files goes on the base branch as its own commit, 
 WAITING_ASK = f"HE-DEBT-SHRINK-ONLY: the Hard Eng update marked {DEBT_FILE} as waiting; run `python3 .hooks/hard-eng.py adopt` and commit the file, which records the old findings and owes nothing in this PR"
 
 
-def json_layout(root: Path) -> tuple[str, int, int]:
-    """Read the root Biome config's JSON formatting, else use Prettier's defaults."""
-    for name in ("biome.json", "biome.jsonc"):
-        if (root / name).is_file():
-            formatter, own = biome_formatters(root / name, set())
-            options = {**formatter, **own}
-            tab = int(options.get("indentWidth", 2))
-            unit = "\t" if options.get("indentStyle", "tab") == "tab" else " " * tab
-            return unit, tab, int(options.get("lineWidth", 80))
-    return "  ", 2, 80
-
-
 def json_file(root: Path, value: object) -> str:
+    from json_layout import json_layout, json_text
+
     return json_text(value, json_layout(root)) + "\n"
 
 
@@ -100,15 +90,18 @@ Group = TypedDict(
 GateConfig = TypedDict(
     "GateConfig",
     {
-        "packages": list[Group],
-        "shared": list[Gate],
-        "version": NotRequired[int],
-        "scan_git_history": NotRequired[bool],
-        "shipping": NotRequired[JsonObject],
-        "browser": NotRequired[JsonObject],
-        "e2e": NotRequired[JsonObject],
-        "file_size_exceptions": NotRequired[dict[str, dict[str, str]]],
+        "packages": Required[list[Group]],
+        "shared": Required[list[Gate]],
+        "version": int,
+        "scan_git_history": bool,
+        "shipping": JsonObject,
+        "browser": JsonObject,
+        "e2e": JsonObject,
+        "nightly_e2e": JsonObject,
+        "text_walls": JsonObject,
+        "file_size_exceptions": dict[str, dict[str, str]],
     },
+    total=False,
 )
 
 LANGUAGES = {
@@ -432,15 +425,13 @@ def _changed(root: Path, base: str) -> set[str] | None:
             == 1
         ):
             base = initial_base(root)
-        changed = subprocess.check_output(
-            ["git", "diff", "--name-only", "--no-renames", "-z", base, "--"],
-            cwd=root,
-            text=True,
-        )
-        changed += subprocess.check_output(
-            [*GIT_LISTING, "ls-files", "--others", "--exclude-standard", "-z"],
-            cwd=root,
-            text=True,
+        tracked = ["git", "diff", "--name-only", "--no-renames", "-z", base, "--"]
+        others = [*GIT_LISTING, "ls-files", "--others", "--exclude-standard", "-z"]
+        changed = "".join(
+            [
+                subprocess.check_output([*listing, *left_out()], cwd=root, text=True)
+                for listing in (tracked, others)
+            ]
         )
     except subprocess.CalledProcessError:
         print("Impact base unavailable; checking all packages.")
@@ -458,17 +449,18 @@ def changed_packages(
 ) -> set[str] | str:
     """Selected package paths, or why every package must be checked."""
     selected = packages_for(root, base, names, by_path)
-    if isinstance(selected, set) or not prove_update:
+    if isinstance(selected, set) or not prove_update or SOURCE_FILE not in names:
         return selected
     from update import installed_update_paths, maybe_installed
 
     other = {name for name in names if not maybe_installed(name)}
-    narrowed = (
-        packages_for(root, base, other, by_path) if SOURCE_FILE in names else selected
-    )
+    first: list[str] = []
+    narrowed = packages_for(root, base, other, by_path, first)
     if isinstance(narrowed, str):
         return narrowed
-    if narrowed == set(by_path) or (names - other) - installed_update_paths(root, base):
+    if narrowed == set(by_path):
+        return f"the project's own changes reach every package, {first[0]} among them."
+    if (names - other) - installed_update_paths(root, base):
         return selected
     print(
         "Hard Eng update in this change matches its verified release; checking the "
@@ -479,10 +471,8 @@ def changed_packages(
 
 
 def runs_checks(root: Path, base: str, name: str) -> bool:
-    """Hard Eng's runner, rules and gate list, or CI that runs or ran them."""
-    if name == "hard-eng.gates.json" or name.startswith(
-        (".hooks/", ".agents/skills/he/")
-    ):
+    """Hard Eng's runner and rules, or CI that runs or ran them."""
+    if name.startswith((".hooks/", ".agents/skills/he/")):
         return True
     if not name.startswith((".github/", ".gitlab/")) and name != ".gitlab-ci.yml":
         return False
@@ -501,14 +491,21 @@ def runs_checks(root: Path, base: str, name: str) -> bool:
 
 
 def packages_for(
-    root: Path, base: str, names: set[str], by_path: dict[str, Group]
+    root: Path,
+    base: str,
+    names: set[str],
+    by_path: dict[str, Group],
+    first: list[str] | None = None,
 ) -> set[str] | str:
+    """The packages that these names select, or why it is every package; `first` receives the first name that selects one."""
     from plans import is_documentation, is_plan_capture, plan_folders
 
     inputs = {path: impact_inputs(group) for path, group in by_path.items()}
     folders = plan_folders(root)
     selected: set[str] = set()
     for name in sorted(names):
+        if first is not None and not selected:
+            first[:] = [name]
         if runs_checks(root, base, name):
             return f"{name} changes how every package is checked."
         if name == DEBT_FILE:
@@ -524,7 +521,13 @@ def packages_for(
             if any(Path(name).is_relative_to(prefix) for prefix in prefixes)
         }
         matches = [path for path in by_path if Path(name).is_relative_to(path)]
-        language = by_path[max(matches, key=len)].get("language") if matches else None
+        nearest = [max(matches, key=len)] if matches else []
+        if name == "hard-eng.gates.json":
+            if isinstance(entries := changed_entries(root, base), str):
+                return entries
+            selected.update(entries, consumers, nearest)
+            continue
+        language = by_path[nearest[0]].get("language") if nearest else None
         if not consumers and (
             is_documentation(Path(name), language)
             or is_plan_capture(name, folders)
@@ -533,12 +536,10 @@ def packages_for(
             or name in {"AGENTS.md", "CLAUDE.md", "AGENTS.override.md"}
         ):
             continue
-        if not matches and not consumers:
+        if not nearest and not consumers:
             return f"no package owns {name}."
-        selected.update(consumers)
-        if matches:
-            selected.add(max(matches, key=len))
-            selected.update(readers_above(by_path, name, max(matches, key=len)))
+        above = (readers_above(by_path, name, path) for path in nearest)
+        selected.update(consumers, nearest, *above)
     return selected
 
 
@@ -549,6 +550,7 @@ def affected_groups(
     *,
     prove_update: bool = False,
     dependents: bool = True,
+    names: set[str] | None = None,
 ) -> list[Group]:
     packages = groups[:-1]
     if guidance := dependency_review_guidance(packages):
@@ -558,7 +560,7 @@ def affected_groups(
     by_path = {group["path"]: group for group in packages}
     if len(by_path) != len(packages):
         return groups
-    names = changed_files(root, base)
+    names = changed_files(root, base) if names is None else names
     if names is None:
         return groups
     selected = changed_packages(root, by_path, base, names, prove_update=prove_update)
@@ -785,48 +787,20 @@ def validate_required_checks(
         ): g
         for g in packages
     }
-    deno_roles = {
-        g.get("role", "")
-        for g in config["shared"]
-        if isinstance(g, dict)
-        and isinstance(cmd := g.get("command"), list)
-        and cmd[:1] == ["deno"]
-    }
     for group in packages:
         validate_package_services(
-            root, group, by_directory, langs, shared_roles, packages, deno_roles
+            root,
+            group,
+            by_directory,
+            langs,
+            shared_roles,
+            packages,
+            shared=config["shared"],
         )
     if not starting:
         from gate_hygiene import validate_gate_hygiene
 
         validate_gate_hygiene(root, config, manifests)
-
-
-def _inherited_workspace_roles(
-    directory: Path,
-    language: str,
-    by_directory: dict[tuple[Path, str], Group],
-    shared_roles: set[str],
-) -> set[str]:
-    from project_setup import workspace_matches, workspace_members
-    from swift_setup import parent_roles
-
-    inherited = set(shared_roles)
-    if language == "deno":
-        from deno_setup import deno_workspace_matches
-
-        matcher = deno_workspace_matches
-    else:
-        matcher = workspace_matches
-    for owner in directory.parents:
-        parent = by_directory.get((owner, language))
-        if parent is not None and matcher(
-            str(directory.relative_to(owner)), workspace_members(owner, language)
-        ):
-            inherited.update(gate.get("role", "") for gate in parent["checks"])
-    if language == "swift":
-        inherited |= parent_roles(directory, by_directory)
-    return inherited
 
 
 def validate_package_services(
@@ -837,27 +811,26 @@ def validate_package_services(
     shared_roles: set[str],
     package_groups: list[Group] | None = None,
     deno_shared_roles: set[str] | None = None,
+    shared: list[Gate] | None = None,
 ) -> None:
+    from dependency_graph import service_grants
     from project_setup import dependency_command
 
     directory = (root / group["path"]).resolve()
     language = group.get("language") or manifests.get(str(Path(group["path"])), "")
     roles = {gate.get("role", "") for gate in group["checks"]}
-    if language == "deno":
-        effective_shared = (
-            deno_shared_roles
-            if deno_shared_roles is not None and Path(group["path"]) == Path(".")
-            else set()
-        )
-    else:
-        effective_shared = shared_roles
-    inherited = _inherited_workspace_roles(
-        directory, language, by_directory, effective_shared
+    grants = service_grants(
+        root,
+        group,
+        (directory, language, by_directory),
+        shared,
+        shared_roles,
+        deno_shared_roles,
     )
     required = {"lockfiles", "vulnerabilities"}
     if language in LANGUAGES.values():
         required.add("freshness")
-    require_roles(group["path"], required, roles | inherited)
+    require_roles(group["path"], required, set(grants))
     if language == "python":
         dependency_command(directory, language)  # Raises when no lockfile exists.
     if not group.get("language"):

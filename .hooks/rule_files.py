@@ -9,7 +9,7 @@ from pathlib import Path, PurePosixPath
 from typing import NamedTuple
 from urllib.parse import unquote
 
-from project_files import UNOWNED
+from project_files import UNOWNED, is_link, name_path
 from whole_project import linked_folder_files
 
 RULE_FILE_NAMES = ("AGENTS.md", "AGENTS.override.md", "CLAUDE.md")
@@ -111,21 +111,22 @@ def _definition_span(line: str) -> tuple[int, str, int] | None:
     return None
 
 
+def link_spans(line: str, *, hide_code: bool = False) -> Iterator[tuple[int, int, str]]:
+    """Start, end and destination of each link in the visible text, outer links first."""
+    shown = CODE_SPAN.sub("", line) if hide_code else line
+    for at, mark in enumerate(shown):
+        if mark != "[" or not (start := LINK_START.match(shown, at)):
+            continue
+        target = destination(shown, start.end())
+        if target and target[0] and (end := LINK_END.match(shown, target[1])):
+            yield at, end.end(), target[0]
+    if (defined := _definition_span(line)) and defined[1]:
+        yield 0, len(line), defined[1]
+
+
 def link_targets(line: str) -> list[str]:
     """The destinations of the links of a line outside its code spans, also of an image in a label, and of a reference definition; a link title may follow a destination. A reference definition is read from the whole line, since its label may hold a code span, and it ends with its destination or a title, so a `[Note]: ...` sentence is none."""
-    shown = CODE_SPAN.sub("", line)
-    starts = (
-        LINK_START.match(shown, at) for at, mark in enumerate(shown) if mark == "["
-    )
-    found = [destination(shown, start.end()) for start in starts if start]
-    targets = [
-        target
-        for target, end in filter(None, found)
-        if target and LINK_END.match(shown, end)
-    ]
-    if defined := _definition_span(line):
-        targets.append(defined[1])
-    return [target for target in targets if target]
+    return [target for _, _, target in link_spans(line, hide_code=True)]
 
 
 def destination_path(target: str) -> str:
@@ -211,7 +212,7 @@ def size_hits(name: str, rule: Rule, sizes: dict[str, int]) -> list[str]:
 
 
 def is_rule_file(name: str) -> bool:
-    return not name.startswith(UNOWNED) and PurePosixPath(name).name in RULE_FILE_NAMES
+    return not name.startswith(UNOWNED) and name_path(name).name in RULE_FILE_NAMES
 
 
 def folder_link_hits(root: Path, names: list[str]) -> list[str]:
@@ -229,7 +230,7 @@ def folder_link_hits(root: Path, names: list[str]) -> list[str]:
 
 
 def is_linked(root: Path, name: str) -> bool:
-    return not name.startswith(UNOWNED) and (root / name).is_symlink()
+    return not name.startswith(UNOWNED) and is_link(root, name)
 
 
 def rule_file_hits(root: Path, names: list[str]) -> list[str]:

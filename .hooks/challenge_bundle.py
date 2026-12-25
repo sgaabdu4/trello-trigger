@@ -6,6 +6,7 @@ import json
 import os
 import re
 import subprocess
+from collections import Counter
 from pathlib import Path, PurePosixPath
 
 from challenge import (
@@ -35,12 +36,15 @@ from challenge_carry import SUBMODULES
 from challenge_tree import (
     LINE_OPTIONS,
     PRINTED_OPTIONS,
+    ZERO_DIFF,
     MergePatch,
     inherited_tips,
     new_lines,
     review_tree,
     start_moved,
 )
+from comments import changed_lines
+from hidden_errors import HANDLER_WORD, hidden_error_question
 from plan_texts import batch_git_blobs
 from plans import SECTION_HEADING, _is_test
 from ship_record import diff_sections, join_history, join_merges, merge_patches
@@ -204,9 +208,11 @@ def checked_verdict(
     cut: bool,
     output: str,
     common: Path | None = None,
+    *,
+    own: str = "",
 ) -> tuple[str, list[str]]:
     outcome = verdict_of(reviewer, cut, output)
-    points = review_closing(root, reviewed, outcome, common)
+    points = review_closing(root, reviewed, outcome, common, own=own)
     if cut and outcome == "findings":
         normalized = counted_outcome(root, output, outcome, points)[0]
         final = verdict_of(reviewer, cut, normalized)
@@ -220,12 +226,14 @@ def review_closing(
     reviewed: tuple[str, str | None],
     outcome: str,
     common: Path | None = None,
+    *,
+    own: str = "",
 ) -> list[str]:
     if outcome.startswith("not done"):
         return []
     revision, covers = reviewed
     join = (covers or "") if review_tree(covers) else ""
-    reviews = earlier_reviews(root, revision, common, join=join)
+    reviews = earlier_reviews(root, revision, common, join=join, own=own)
     return closing_scope(root, reviews, revision, covers)[0]
 
 
@@ -263,13 +271,21 @@ def closing_prompt(
     last: tuple[str, str, str],
     declined: list[str],
     *,
+    scope: list[str],
     patches: list[MergePatch] | None = None,
     inherited: tuple[str, ...] | None = None,
     listed: list[str] | None = None,
 ) -> str:
     """The prompt of a closing round, with the last review, plan decisions, and compact closing bundle fenced in; `listed` is the hunt set that `closing_scope` gave after the base moved; prints what it passed."""
     commit, reviewer, text = last
-    points = closing_points([last])
+    if listed is not None:
+        kept = set(scope)
+        text = "".join(
+            line
+            for line in text.splitlines(keepends=True)
+            if not (match := FINDING_START.match(line)) or match[1] in kept
+        )
+    points = closing_points([(commit, reviewer, text)])
     declined = newest_decisions(declined)
     parts = ["Decisions recorded in the plans:", *declined] if declined else []
     shown = clip(text, CLOSING_BYTES)
@@ -340,6 +356,10 @@ def closing_prompt(
     hunt = (
         NO_NEW_HUNT if listed == [] else HUNT_IN.format(where=where, revision=span[1])
     )
+    if patches is None:
+        hunt += hidden_error_question(
+            root, Counter(scope) - Counter(points), span[1]
+        ).lstrip()
     return task + template.format(
         nonce=nonce,
         revision=span[1],
@@ -369,8 +389,12 @@ def closing_scope(
     if not _delta_round(reviews):
         return [], None, None
     moved = start_moved(root, last, cover)
-    if (changed := new_lines(root, last, revision, cover, moved)) is None:
+    left = set[str]() if moved and points else None
+    changed = new_lines(root, last, revision, cover, moved, left_files=left)
+    if changed is None:
         return [], None, None
+    if left:
+        points = [p for p in points if undotted(root, p).rpartition(":")[0] not in left]
     return [*points, *changed, DELTA_ROUND], None, changed if moved else None
 
 
@@ -469,6 +493,25 @@ def cited_rules(root: Path, plan_texts: list[tuple[str, str]]) -> list[str]:
 def not_extra(root: Path, plan_texts: list[tuple[str, str]]) -> str:
     """The brief's line that a part a cited rule requires is not extra work, when the changed plans cite a rule."""
     return NOT_EXTRA if cited_rules(root, plan_texts) else ""
+
+
+def more(
+    root: Path, plan_texts: list[tuple[str, str]], start: str, revision: str
+) -> str:
+    """The parts of an open round's brief that depend on the change: `not_extra`, then the question about hidden errors, which a join does not get."""
+    diff = (
+        ""
+        if review_tree(start)
+        else _git_output(root, *ZERO_DIFF[1:], SUBMODULES, start, revision)
+    )
+    places = [
+        f"{name}:{line}"
+        for name, added in changed_lines(diff)[0].items()
+        if any(HANDLER_WORD.search(text) for _, text in added)
+        for line, _ in added
+    ]
+    asked = hidden_error_question(root, places, revision)
+    return not_extra(root, plan_texts) + asked
 
 
 def _rules_part(root: Path, plan_texts: list[tuple[str, str]]) -> str:

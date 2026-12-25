@@ -4,7 +4,10 @@ import re
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path, PurePosixPath
-from typing import NamedTuple, cast
+from typing import TYPE_CHECKING, NamedTuple, cast
+
+if TYPE_CHECKING:
+    from ui_proof import Problems
 
 NO_BASE_SCREEN = re.compile(r"(?m)^Surface: *New — ")
 KEEP = (
@@ -151,7 +154,7 @@ def cover_rule_recovery(
 
 
 def view_of(record: Mapping[str, object] | None) -> View | None:
-    """The view facts that the measure script recorded: per element key and index, its box, the box that cuts it (empty when whole) and what covers its centre (empty when nothing, None when the test cannot reach it)."""
+    """The view facts that the measure script recorded: per element key and index, its box, the box that cuts it (empty when whole) and what covers its centre (empty when nothing, or for a text when each layer over it paints nothing; None when the test cannot reach it)."""
     view = _view_data(record)
     if not isinstance(view.get("items"), list):
         return None
@@ -162,7 +165,7 @@ def view_of(record: Mapping[str, object] | None) -> View | None:
             (str(row[0]), cast(int, row[1])): (
                 cast(Box, row[2:6]),
                 str(row[6]),
-                cast(str | None, row[7]),
+                "" if row[9:] == [True] else cast(str | None, row[7]),
             )
             for row in rows
         },
@@ -508,15 +511,28 @@ def branch_base(root: Path, base_branch: str, head: str) -> str:
     )
 
 
+def clean_records(evidence: Path) -> Records:
+    """The capture records of each commit that has a clean capture."""
+    from ui_proof import browser_record_files
+
+    items = [
+        (path, r)
+        for path, r in browser_record_files(evidence)
+        if isinstance(r.get("commit"), str)
+    ]
+    clean = {r.get("commit") for _, r in items if r.get("dirty") is False}
+    return [(path, r) for path, r in items if r.get("commit") in clean]
+
+
 def old_finder(
     root: Path, evidence: Path, point: Callable[[], str], head: str
 ) -> Callable[[Mapping[str, object]], str | None]:
-    """How to clear the findings of a record: None when the base capture of its screen records each of them, so none is new and none blocks; the base steps when that capture is missing; else fix the screen."""
+    """How to clear the findings of a record: None when the person's yes keeps them (see `owner_kept`) or the base capture of its screen records each of them, so none is new and none blocks; the base steps when that capture is missing; else fix the screen."""
     fix = FIX_SCREEN
 
-    def new_findings(record: Mapping[str, object]) -> str | None:
+    def judged(record: Mapping[str, object]) -> str | None:
         from ui_position import position_replay_recovery
-        from ui_proof import _stem, browser_record_files
+        from ui_proof import _stem
 
         if not (base := point()):
             return fix
@@ -529,13 +545,7 @@ def old_finder(
                 root, base, head, stem, record, positional=True, finding=True
             )
             return f"{advice}. {recovery}" if advice else recovery
-        items = [
-            (path, r)
-            for path, r in browser_record_files(evidence)
-            if isinstance(r.get("commit"), str)
-        ]
-        clean = {r.get("commit") for _, r in items if r.get("dirty") is False}
-        items = [(path, r) for path, r in items if r.get("commit") in clean]
+        items = clean_records(evidence)
         changed = False
         for key, findings in _finding_groups(record).items():
             problem, worse = _group_problem(
@@ -549,6 +559,18 @@ def old_finder(
                 return problem
             changed = changed or worse
         return fix if changed else None
+
+    def new_findings(record: Mapping[str, object]) -> str | None:
+        from owner_kept import ask_text, without_kept
+
+        record = without_kept(root, head, record)
+        if not record.get("findings") or (problem := judged(record)) is None:
+            return None
+        if base := point():
+            from ui_new_page import new_page_problem
+
+            problem = new_page_problem((root, base, head), evidence, record, problem)
+        return problem and problem + ask_text(record)
 
     return new_findings
 
@@ -666,64 +688,6 @@ def base_capture_recovery(
     return steps
 
 
-def _capture_step(
-    head: Mapping[str, object],
-    name: str,
-    positional: bool,
-    lead: int | None = None,
-    *,
-    ring: str = "",
-) -> str:
-    import shlex
-
-    route = head.get("route")
-    if positional:
-        from ui_position import replay_opening
-
-        opening = replay_opening(head)
-        route = opening[0] if opening else head.get("manual_start") or route
-    name = shlex.quote(name)
-    same = "the same start scripts as the head capture"
-    scripts = bool(head.get("start_scripts"))
-    env = ""
-    if scripts:
-        from browser import INIT_SCRIPTS
-
-        env = f"with `{INIT_SCRIPTS}` set to {same}, "
-    replay = head.get("replay")
-    if isinstance(replay, dict) and (replay.get("steps") or replay.get("steps_hash")):
-        setup = "the same starting route and steps" if positional else "the same steps"
-        if lead is not None:
-            setup = (
-                f"the same starting route and only the steps before click {lead + 1}"
-            )
-        return (
-            f"{env}run `python3 .hooks/hard-eng.py browser capture --states <file> --session <fresh-name>{ring}` "
-            f"using a states file entry named {name} with {setup}, "
-            "with `--state <file>` when the page needs a sign-in"
-        )
-    if (
-        head.get("steps")
-        or head.get("viewport_height") not in (None, 900)
-        or (positional and head.get("manual_start"))
-    ):
-        steps = ", ".join(map(str, cast(list[object], head.get("steps") or [])))
-        actions = f", take the same steps ({steps})" if steps else ""
-        opened = (
-            f" with {same} (`--init-script <file>` for each, in the same order)"
-            if scripts
-            else ""
-        )
-        return (
-            f"set a fresh session to {head.get('width')} x {head.get('viewport_height')}, open {route}{opened}{actions}, then run "
-            f"`python3 .hooks/hard-eng.py browser measure --session <name> --name {name}{ring}`"
-        )
-    return (
-        f"{env}run `python3 .hooks/hard-eng.py browser capture {shlex.quote(f'<url>{route}')} --session <fresh-name> --name {name}{ring}`, "
-        "with `--state <file>` when the page needs a sign-in"
-    )
-
-
 def _at_update(update: str, take: str) -> str:
     return (
         f"Commit your work, check out the Hard Eng update commit of this branch with `git switch --detach {update[:12]}` "
@@ -744,7 +708,9 @@ def _base_steps(
 ) -> str:
     """How to take the base capture of this head capture: at the base, or at the update commit of this branch when `update` names it."""
     ring = " --ring '<selector>'" if before and head.get("ring_boxes") else ""
-    take = _capture_step(
+    from ui_base_steps import capture_step
+
+    take = capture_step(
         head, stem if before else f"{stem}-base", positional or before, ring=ring
     )
     if ring:
@@ -776,8 +742,10 @@ def _update_anchor(
         }
     )
     name = f"{stem}-start"
-    here = _capture_step(anchor, name, False, step)
-    there = _capture_step(anchor, f"{name}-base", False, step)
+    from ui_base_steps import capture_step
+
+    here = capture_step(anchor, name, False, step)
+    there = capture_step(anchor, f"{name}-base", False, step)
     what = (LEAD_CAPTURE if lead else START_CAPTURE)["what"]
     return (
         f"Click step {step + 1} is absent at the Hard Eng update commit {update[:12]}, "
@@ -855,6 +823,24 @@ def _old_base_problem(
     return f"the base capture {found['image']} of {route} uses a different cover rule. {tail}"
 
 
+class ScreenFound(NamedTuple):
+    """What the base comparison finds for one screen: the widths without a base capture, those with one that an older Hard Eng took, and the lines where the head is worse."""
+
+    missing: "Problems"
+    old: "Problems"
+    worse: list[str]
+
+
+def _add_step(found: "Problems", steps: set[str], text: str, width: int) -> None:
+    """Keep the refusal of a width unless an earlier width of the screen has the same text and step: one command takes every width."""
+    from ui_proof import Problem
+
+    step = text.replace(f"at {width} px", "").replace(f"-{width}.png", "")
+    if step not in steps:
+        steps.add(step)
+        found.append(Problem(f"{width} px", text))
+
+
 def _screen_problem(
     commits: tuple[Path, str, str],
     stem: str,
@@ -863,21 +849,21 @@ def _screen_problem(
     items: Records,
     evidence: Path,
     group: tuple[Sequence[str], Mapping[str, dict[str, object]]],
-) -> str | list[str]:
-    """The refusal for a head capture with no usable base capture, else the lines where the head is worse; a state that the base records as absent has nothing to compare; the approved mock is read only when a line is found."""
-    lines: list[str] = []
+) -> ScreenFound:
+    """The refusals for the head captures with no usable base capture, and the lines where the head is worse; a state that the base records as absent has nothing to compare; the approved mock is read only when a line is found."""
+    result = ScreenFound([], [], [])
+    steps: set[str] = set()
     mock_set: tuple[str, list[dict[str, object]]] | None = None
     for head in heads:
         found = _base_record(commits, stem, head, items)
         route, width = head.get("route"), cast(int, head["width"])
         if found is None:
-            if (
-                missing := _missing_base(commits, stem, head, items, evidence, group)
-            ) is None:
-                continue
-            return missing
+            if missing := _missing_base(commits, stem, head, items, evidence, group):
+                _add_step(result.missing, steps, missing, width)
+            continue
         if problem := _old_base_problem(commits, stem, head, found):
-            return problem
+            _add_step(result.old, steps, problem, width)
+            continue
         if not (found_lines := worse_lines(found, head)):
             continue
         if mock_set is None:
@@ -904,26 +890,20 @@ def _screen_problem(
             found_lines.append(
                 f"the approved mock {image} {note}, so it shows no change of {route} at {width} px"
             )
-        lines += found_lines
-    return lines
+        result.worse.extend(found_lines)
+    return result
 
 
-def regress_problem(
-    root: Path,
-    evidence: Path,
+def _compared_screens(
     groups: Sequence[tuple[Sequence[str], Sequence[str]]],
     plans: Mapping[str, str],
-    point: Callable[[], str],
-    head: str,
-) -> str | None:
-    """For each route group, given as its clean capture names and plan names, each head capture against the base capture of the same screen; a plan whose Surface is New has no base screen, and a head capture with no view facts has nothing to compare."""
+    by_image: Mapping[str, dict[str, object]],
+) -> list[tuple[int, str, list[dict[str, object]], dict[str, str], Sequence[str]]]:
+    """Each head capture with view facts of a plan whose Surface has a base screen: the number of its route group, its name, its records, its plans and the names of the group's captures."""
     from browser import WIDTHS
-    from ui_proof import browser_record_files
 
-    items = browser_record_files(evidence)
-    by_image = {str(record["image"]): record for _, record in items}
     screens = []
-    for stems, names in groups:
+    for group, (stems, names) in enumerate(groups):
         texts = {name: plans[name] for name in names if name in plans}
         if texts and all(NO_BASE_SCREEN.search(text) for text in texts.values()):
             continue
@@ -935,7 +915,24 @@ def regress_problem(
                 is not None
             ]
             if heads:
-                screens.append((stem, heads, texts, stems))
+                screens.append((group, stem, heads, texts, stems))
+    return screens
+
+
+def regress_problem(
+    root: Path,
+    evidence: Path,
+    groups: Sequence[tuple[Sequence[str], Sequence[str]]],
+    plans: Mapping[str, str],
+    point: Callable[[], str],
+    head: str,
+) -> str | None:
+    """For each route group, given as its clean capture names and plan names, each head capture against the base capture of the same screen; a plan whose Surface is New has no base screen, and a head capture with no view facts has nothing to compare. Every screen is named in one text; of the screens of one route group that lack a base capture, only the first."""
+    from ui_proof import browser_record_files, problem_text, set_problems
+
+    items = browser_record_files(evidence)
+    by_image = {str(record["image"]): record for _, record in items}
+    screens = _compared_screens(groups, plans, by_image)
     if not screens:
         return None
     if not (base := point()):
@@ -945,7 +942,9 @@ def regress_problem(
     ask_changes(root, {str(record.get("commit")) for _, record in items}, base)
     commits = (root, base, head)
     lines: list[str] = []
-    for stem, heads, texts, stems in screens:
+    problems: Problems = []
+    lacking: set[int] = set()
+    for group, stem, heads, texts, stems in screens:
         found = _screen_problem(
             commits,
             stem,
@@ -955,15 +954,14 @@ def regress_problem(
             evidence,
             (stems, by_image),
         )
-        if isinstance(found, str):
-            return found
-        lines += found
-    if not lines:
-        return None
-    return "\n".join(
-        [
-            f"the head makes a changed screen worse than the base {base[:12]}:",
-            *lines,
-            KEEP,
-        ]
-    )
+        first = found.missing if group not in lacking else []
+        if first:
+            lacking.add(group)
+        if first or found.old:
+            problems += set_problems(stem, first + found.old)
+        lines += found.worse
+    if lines:
+        head_line = f"the head makes a changed screen worse than the base {base[:12]}:"
+        lines = [head_line, *lines, KEEP]
+    refused = problem_text("the base comparison", problems)
+    return "\n".join([refused, *lines] if refused else lines) or None

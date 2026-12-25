@@ -85,14 +85,27 @@ def is_own(root: str | os.PathLike[str], hook: str | os.PathLike[str]) -> bool:
         return text.read() in LAUNCHERS
 
 
+def hook_identity(hook: str | os.PathLike[str]) -> str:
+    """One name for a hook file in each spelling of its folder: links in the folders above it are followed, a link that is the hook itself is not."""
+    folder, name = os.path.split(os.fspath(hook).rstrip("/"))
+    return os.path.join(os.path.realpath(folder), name)
+
+
 def project_hook(
     root: str | os.PathLike[str],
     owner: str | os.PathLike[str],
     hook: str | os.PathLike[str],
 ) -> str:
-    """The hook Git really runs: Husky's own `.husky/_` hook in `owner` runs the project's hook of the same name in `root`'s `.husky`."""
+    """The hook Git really runs: Husky's own `.husky/_` hook in `owner` runs the project's hook of the same name in `root`'s `.husky`; Husky finds it two folder names above its own path, so a link to `_` in another folder runs none."""
     folder, name = os.path.split(hook)
-    if folder != os.path.join(owner, ".husky", "_") or os.path.islink(hook):
+    while folder.endswith("/."):
+        folder = folder[:-2].rstrip("/")
+    husky = os.path.join(owner, ".husky")
+    if (
+        hook_identity(hook) != hook_identity(os.path.join(husky, "_", name))
+        or os.path.realpath(os.path.dirname(folder)) != os.path.realpath(husky)
+        or os.path.islink(hook)
+    ):
         return os.fspath(hook)
     if not os.path.isfile(hook):
         return os.fspath(hook)

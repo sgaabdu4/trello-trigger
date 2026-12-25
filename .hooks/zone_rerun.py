@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from gate_config import Gate, Group
+    from gate_times import TimeLeft
 
 ROLE = "tests-behind-utc"
 ZONE = "Etc/GMT+12"
@@ -96,12 +97,18 @@ def changed_test_files(
     """The changed and added test files that the report type names, still on disk, relative to the group folder."""
     from gate_config import changed_files
     from plans import _is_test
+    from project_files import keep
 
     prefix = "" if group["path"] in {".", ""} else f"{PurePosixPath(group['path'])}/"
     pattern = TEST_NAMES.get(kind)
     return sorted(
         name[len(prefix) :]
-        for name in changed_files(root, base) or ()
+        for name in keep(
+            "references",
+            ("changed files", str(root), base),
+            lambda: changed_files(root, base),
+        )
+        or ()
         if pattern
         and name.startswith(prefix)
         and pattern.search(name[len(prefix) :])
@@ -364,16 +371,51 @@ def narrowed_command(
     return None
 
 
-def shard_files(files: list[str], ran: list[str], directory: Path) -> list[str]:
-    """On a CI shard, only the changed files that this shard's own command names."""
-    from shards import named_path
+def shard_files(
+    root: Path, group: "Group", gate: "Gate", files: list[str], ran: list[str]
+) -> list[str]:
+    """On a CI shard, only the changed files whose second run the split gave to this shard; when no job can run them again, the ones that this shard ran, so that one job says it."""
+    from shards import SECOND_RUNS
 
-    mine = {
-        os.path.relpath(word, directory)
-        for word in ran
-        if named_path(directory, [word])
+    mine = SECOND_RUNS.get((str(root), group["path"], gate["name"]), [])
+    if given := [name for name in files if name in mine]:
+        return given
+    directory = root / group["path"]
+    words = {os.path.realpath(directory / word) for word in ran}
+    here = [name for name in files if os.path.realpath(directory / name) in words]
+    kind = gate.get("report", {}).get("type", "")
+    command = narrowed_command(kind, ran, here, directory, Path(os.devnull))
+    return here if here and command is None else []
+
+
+def failed_rerun(
+    root: Path, group: "Group", gate: "Gate", files: list[str], elapsed: float
+) -> str:
+    """Why the second run failed: a read of the local date, or on a CI shard also the first run in another job."""
+    from run_recap import other_shard
+
+    part = gate.get("part")
+    found = {
+        name: part and other_shard(root, group, gate, f"{group['path']}/{name}", part)
+        for name in files
     }
-    return [name for name in files if name in mine]
+    first = "; ".join(
+        f"{name} first ran in {f'job {job}' if job else 'this job'}"
+        for name, job in found.items()
+    )
+    step = (
+        "Pin the clock and the zone in the test, or use UTC "
+        f"(zone rerun elapsed {elapsed:.3f}s)"
+    )
+    if not any(found.values()):
+        return (
+            f"changed tests passed at UTC+14 and fail at TZ={ZONE} (UTC-12), so they "
+            f"read the local date or time: {', '.join(files)}. {step}"
+        )
+    return (
+        f"changed tests fail at TZ={ZONE} (UTC-12): {first}. A test that also fails "
+        f"there has another fault. A test that passes there reads the local date or time. {step}"
+    )
 
 
 def rerun_behind_utc(
@@ -381,15 +423,16 @@ def rerun_behind_utc(
     group: "Group",
     gate: "Gate",
     ran: list[str],
-    limit: tuple[float, str],
+    limit: "tuple[TimeLeft, str]",
 ) -> None:
     """After a tests gate passes in `check` or CI, run its changed test files against the base again at UTC-12; a result that changes fails with the zone and the files named."""
-    timeout, base = limit
+    left, base = limit
     directory = root / group["path"]
     kind = gate.get("report", {}).get("type", "")
     files = changed_test_files(root, group, base, directory, kind)
     if gate.get("part"):
-        files = shard_files(files, ran, directory)
+        files = shard_files(root, group, gate, files, ran)
+        ran = [*ran, *(str(directory / name) for name in files)]
     if not files:
         return
     name = f"{group['path']}/{gate['name']}"
@@ -413,7 +456,7 @@ def rerun_behind_utc(
             mode="w+", encoding="utf-8", errors="replace"
         ) as log:
             result = run_gate_command(
-                ROLE, narrowed[0], narrowed[1], timeout, log, log, budget_bytes(gate)
+                ROLE, narrowed[0], narrowed[1], left(), log, log, budget_bytes(gate)
             )
             log.seek(0)
             text = log.read()
@@ -438,8 +481,4 @@ def rerun_behind_utc(
         raise ValueError(
             f"the rerun of {name} at TZ={ZONE} (UTC-12) did not finish. {note.strip()}"
         )
-    raise ValueError(
-        f"changed tests passed at UTC+14 and fail at TZ={ZONE} (UTC-12), so they read the local date or time: "
-        f"{', '.join(files)}. Pin the clock and the zone in the test, or use UTC "
-        f"(zone rerun elapsed {elapsed:.3f}s)"
-    )
+    raise ValueError(failed_rerun(root, group, gate, files, elapsed))

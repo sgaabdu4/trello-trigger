@@ -10,6 +10,7 @@ from hook_launchers import (
     OLD_HUSKY_WORKTREE_LAUNCHER,
     OLD_WORKTREE_LAUNCHER,
     WORKTREE_LAUNCHER,
+    hook_identity,
     is_own,
 )
 
@@ -42,16 +43,28 @@ def worktree_hook(root: Path, name: str = "post-checkout") -> tuple[Path, str]:
     """The hook that prepares each new linked worktree (post-checkout) and syncs a moved submodule (all three)."""
     hook, target = locate(root, name)
     check_free(root, target)
-    return target, HUSKY_WORKTREE_LAUNCHER if target != hook else WORKTREE_LAUNCHER
+    return target, (
+        HUSKY_WORKTREE_LAUNCHER
+        if hook_identity(target) != hook_identity(hook)
+        else WORKTREE_LAUNCHER
+    )
 
 
 def project_copy(hook: Path) -> Path:
     return hook.with_name(hook.name + ".project")
 
 
-def ignored(root: Path, path: Path) -> bool:
+def tree_name(root: Path, hook: Path) -> str | None:
+    """The name of a hook in the work tree, by where it really is; None outside the work tree and in Git's folder."""
+    place, top = Path(hook_identity(hook)), root.resolve()
+    if not place.is_relative_to(top) or ".git" in place.relative_to(top).parts:
+        return None
+    return str(place.relative_to(top))
+
+
+def ignored(root: Path, name: str) -> bool:
     found = subprocess.run(
-        ["git", "check-ignore", "-q", "--", str(path.relative_to(root))],
+        ["git", "check-ignore", "-q", "--", name],
         cwd=root,
         check=False,
     )
@@ -62,15 +75,9 @@ def committed_hook_names(root: Path, hooks: list[tuple[Path, bool]]) -> list[str
     """The hooks inside the work tree that an install commits; a kept copy goes where its hook goes, so an ignored hook keeps both local."""
     names: list[str] = []
     for path, chained in hooks:
-        if (
-            path.is_relative_to(root)
-            and ".git" not in path.relative_to(root).parts
-            and not ignored(root, path)
-        ):
-            names += [
-                str(member.relative_to(root))
-                for member in [path, project_copy(path)][: 1 + chained]
-            ]
+        name = tree_name(root, path)
+        if name is not None and not ignored(root, name):
+            names += [name, str(project_copy(Path(name)))][: 1 + chained]
     return names
 
 
@@ -177,9 +184,42 @@ def use_own_hooks(root: Path, candidate: Path) -> None:
             return
 
 
+def pre_push_missing(root: Path) -> bool:
+    from agent_hooks import project_pre_push
+
+    hook = Path(
+        subprocess.check_output(
+            ["git", "rev-parse", "--git-path", "hooks/pre-push"],
+            cwd=root,
+            text=True,
+        ).strip()
+    )
+    hook = hook if hook.is_absolute() else root / hook
+    target = project_pre_push(root, hook)
+    return not target.exists() and not target.is_symlink()
+
+
+def install_planned_hook(root: Path, hook: tuple[str, str]) -> bool:
+    name, content = hook
+    target = root / name
+    if (
+        target.is_file()
+        and not target.is_symlink()
+        and target.read_text() == content
+        and target.stat().st_mode & 0o111
+    ):
+        return False
+    preserve(root, target)
+    if target.is_symlink():
+        target.unlink()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(content)
+    target.chmod(0o755)
+    return True
+
+
 def install_worktree_hook(root: Path) -> str:
     from stale_updates import committed_bytes, hide, worktree_place
-    from update import install_planned_hook
 
     installed = False
     for name in WORKTREE_HOOKS:
@@ -220,16 +260,18 @@ def chain_one_hook(
         hook, target = locate(root, name)
     except ValueError:
         return {}
-    husky = target != hook or (hook.parent == root / ".husky/_" and not hook.exists())
+    shim_hook = hook_identity(root / ".husky/_" / hook.name)
+    shimmed = hook_identity(hook) == shim_hook and not hook.exists()
+    husky = hook_identity(target) != hook_identity(hook) or shimmed
     target = root / ".husky" / hook.name if husky else target
     check_free(root, target)
+    place = tree_name(root, target)
     if (
-        not target.is_relative_to(root)
-        or ".git" in target.relative_to(root).parts
+        place is None
         or target.is_symlink()
         or not (foreign_hook(root, target) or old_launcher(target))
         or subprocess.run(
-            ["git", "ls-files", "--error-unmatch", "--", str(target.relative_to(root))],
+            ["git", "ls-files", "--error-unmatch", "--", place],
             cwd=root,
             capture_output=True,
             check=False,
@@ -241,13 +283,13 @@ def chain_one_hook(
     except UnicodeDecodeError:
         return {}
     launcher = HUSKY_WORKTREE_LAUNCHER if husky else WORKTREE_LAUNCHER
-    changes: dict[str, str | None] = {str(target.relative_to(root)): launcher}
+    changes: dict[str, str | None] = {place: launcher}
     if old_launcher(target):
         return changes
     if not kept_copy_matches(target):
         if not husky and previous is not None and not keeps_copy_mode(previous):
             return {}
-        changes[str(project_copy(target).relative_to(root))] = kept
+        changes[str(project_copy(Path(place)))] = kept
     return changes
 
 

@@ -1,13 +1,72 @@
 import os
 import shlex
 import subprocess
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
+from typing import NamedTuple
 
-from gate_config import DEBT_FILE
+from gate_config import DEBT_FILE, SOURCE_FILE
+from local_edits import edits_back, edits_stay, leave_step
 from project_files import UPDATE_BRANCH, UPDATE_REF, git_folder, update_branch_tip
 from submodules import MovedPin, query
+from update_runner import (
+    NO_NEWER,
+    REPAIR_SUBJECT,
+    UP_TO_DATE,
+    UPDATE_COMMAND,
+    current_commits,
+    current_head,
+    fetch_base,
+    landed,
+    last_result,
+    moved_from,
+    ready_message,
+    revision_at,
+    source_reader,
+    update_base,
+    update_bases,
+)
 
+UNFINISHED = (
+    f"Hard Eng update branch {UPDATE_BRANCH} holds unfinished work; finish it with "
+    f"`{UPDATE_COMMAND}`, or commit any edits in its worktree, keep it on its own branch "
+    f"with `git branch <name> {UPDATE_BRANCH}`, "
+    "then run `python3 .hooks/hard-eng.py update`, before a newer update is prepared."
+)
+OLD_REPAIR = (
+    f"Nothing was published. {UPDATE_BRANCH} holds a repair for an older {{base}}, and no "
+    "pull request is open for it. Run setup again in the root folder of this project: "
+    "`{setup}`. If it prints that an update is ready, run "
+    f"`{UPDATE_COMMAND}` again. If not, no repair is needed."
+)
+HELD_TWICE = (
+    "Nothing was published: Hard Eng is current on {base}. "
+    f"{UPDATE_BRANCH} holds commits that {{base}} lacks, and another branch holds them too."
+)
+SAME_RELEASE = "on top of a release that the base branch already holds"
+OLDER_RELEASE = "on top of an older release than the base branch holds"
+NO_RELEASE = f"and no release can be read from {UPDATE_BRANCH}"
+LEFT_OVER = (
+    f"Hard Eng update branch {UPDATE_BRANCH} holds commits that the base branch lacks, "
+    f"{SAME_RELEASE}. First rename that branch, "
+    f"which keeps its commits: `git branch -m {UPDATE_BRANCH} <name>`.{{origin}} Then run "
+    "`python3 .hooks/hard-eng.py update`: it prepares the next release when one is available. Your "
+    "commits stay in this clone, on each branch that you named."
+)
+KEEP_STEPS = (
+    f"in this clone: `git fetch origin`, then `git branch {{name}} origin/{UPDATE_BRANCH}`. "
+    f"Then delete {UPDATE_BRANCH} on origin, which closes its open pull request: `git push "
+    f"--force-with-lease={UPDATE_BRANCH}:{{name}} origin --delete {UPDATE_BRANCH}`."
+)
+KEEP_ORIGIN = (
+    f" origin/{UPDATE_BRANCH} holds commits too. Keep them on a new branch "
+    f"{KEEP_STEPS.format(name='<name>-origin')}"
+)
+NO_ORDER = (
+    f"Hard Eng could not read from {{repository}} which release is newer, the one on {UPDATE_BRANCH} "
+    f"or the one on the base branch. {UPDATE_BRANCH} stays as it is. When that repository "
+    "answers, run `python3 .hooks/hard-eng.py update`{again}."
+)
 type PinChanges = tuple[Path, str, list[MovedPin]]
 
 
@@ -15,12 +74,20 @@ class UpdateWorktreeBlocked(ValueError):
     pass
 
 
+class Releases(NamedTuple):
+    """The release of the base, of the update branch, and the one that this branch had before its own update. `update` names the commit of that update when its words do not prove the move."""
+
+    base: str | None
+    branch: str | None
+    before: str | None
+    update: str | None = None
+
+
 class RemovedUpdateSubmodule(UpdateWorktreeBlocked):
     def __init__(self, checkout: Path, holder: Path) -> None:
         self.checkout = checkout
-        step = f"git -C {shlex.quote(str(holder))} switch -c <branch>"
         super().__init__(
-            f"The update drops {checkout}. Keep its checkout with `{step}`, then rerun `python3 .hooks/hard-eng.py update`."
+            f"The update drops {checkout}. Keep its checkout with `{leave_step(holder)}`, then rerun `python3 .hooks/hard-eng.py update`."
         )
 
 
@@ -68,6 +135,193 @@ def registered_update_checkout(root: Path, folder: Path) -> bool:
         common.strip(),
         UPDATE_REF,
     ]
+
+
+def branch_releases(read: Callable[[str], str | None], base: str | None) -> Releases:
+    """The older commits are read only for a branch with another release than the base, when no update commit says that it moved this release."""
+    branch = before = read(UPDATE_REF)
+    if base is None or branch is None or base == branch:
+        return Releases(base, branch, before)
+    if moved_from(read, branch, base):
+        return Releases(base, branch, base)
+    steps = 0
+    while before == branch:
+        steps += 1
+        before = read(f"{UPDATE_REF}~{steps}")
+    return Releases(base, branch, before, f"{UPDATE_REF}~{steps - 1}")
+
+
+def held_releases(root: Path, tip: str) -> Releases:
+    """The releases with the base at `tip`, from one Git process."""
+    with source_reader(root) as read:
+        return branch_releases(read, read(tip))
+
+
+def older_release(root: Path, releases: Releases, again: str = "") -> bool:
+    """The base holds a newer release than the update branch. The updater moves a branch only forward, so a branch that it moved from the release of the base is newer: the update commit says so, or for an older Hard Eng the reflog of this clone. The Hard Eng repository is asked for each other one. `again` ends the step when `update` itself asks."""
+    from update import REPOSITORY
+    from update_pr import revision_follows
+
+    base, branch, before, update = releases
+    if base is None or branch is None or base == branch:
+        return False
+    if before == base and (update is None or updater_wrote(root, update)):
+        return False
+    try:
+        return revision_follows(base, branch)
+    except (OSError, subprocess.SubprocessError) as error:
+        note = NO_ORDER.format(repository=REPOSITORY, again=again)
+        raise UpdateWorktreeBlocked(note) from error
+
+
+def outdated(
+    root: Path, tip: str, releases: Releases
+) -> tuple[bool, list[tuple[str, str, list[str]]] | None, bool]:
+    """Whether the update branch has nothing that may be published, so the newest release may replace it, its commits when they are read, and whether it is held back with unfinished work."""
+    from update_pr import unfinished_update
+
+    if releases.branch is None:
+        return True, None, False
+    if releases.branch == releases.base:
+        return merged_update(root, tip), None, False
+    if unfinished_update(root, tip, single=releases.base is not None):
+        held = held_back(root, tip, releases)
+        return held, None, held
+    listed = current_commits(root, tip)
+    return listed is None, listed, False
+
+
+def held_back(root: Path, tip: str, releases: Releases) -> bool:
+    """An unfinished update branch stays unpublished: its release is older, or the base holds no source file. A source file that cannot be read is no proof."""
+    from update_pr import git_lines
+
+    if releases.base is None:
+        return git_lines(root, "ls-tree", "--name-only", tip, "--", SOURCE_FILE) == []
+    return older_release(root, releases)
+
+
+def older_alone(root: Path, tip: str, releases: Releases) -> str | None:
+    """What `update` says of a held back branch that alone holds commits on an older release, with no second question about the order; None when the base, a checkout or another branch decides, which only a run of `update` tells."""
+    from update_pr import publishing_checkout
+
+    if releases.base is None or publishing_checkout(root) != (None, None):
+        return None
+    if not holds_alone(root, tip):
+        return None
+    return f"No update was prepared. {left_over_note(root, OLDER_RELEASE)}"
+
+
+def left_over_note(root: Path, state: str = SAME_RELEASE) -> str:
+    """The steps for a person's commits on the update branch. A push to another branch name is judged as ordinary work, so a hook can refuse it; a deletion on origin is not judged."""
+    from update_pr import fetch_update_branch
+
+    steps = LEFT_OVER.replace(SAME_RELEASE, state)
+    return steps.format(origin=KEEP_ORIGIN if fetch_update_branch(root) else "")
+
+
+def repair_waits(root: Path, tip: str) -> bool:
+    """`update-pr` still publishes the repair on the update branch; a forge that gives no answer counts as yes."""
+    from update_pr import open_repair
+
+    try:
+        return open_repair(root, update_base(root), tip, [REPAIR_SUBJECT])
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return True
+
+
+def unfinished_note(
+    root: Path,
+    tip: str,
+    subjects: list[str],
+    same: bool,
+    releases: Releases | None = None,
+) -> str:
+    """The refusal for an update branch that has not landed: `update-pr` finishes a branch that brings a newer release or a repair to the base at `tip`, not one with the `same` release as the base."""
+    if releases is not None and releases.branch is None:
+        return f"No update was prepared. {left_over_note(root, NO_RELEASE)}"
+    if releases is not None and older_release(root, releases, " again"):
+        return f"No update was prepared. {left_over_note(root, OLDER_RELEASE)}"
+    if not same or (REPAIR_SUBJECT in subjects and repair_waits(root, tip)):
+        return UNFINISHED
+    return f"No update was prepared. {left_over_note(root)}"
+
+
+def kept_subjects(
+    root: Path, tip: str, listed: list[tuple[str, str, list[str]]]
+) -> list[str]:
+    """The subjects of a person's commits and of a repair that the base at `tip` lacks, by patch and by content; the update's own commit is no such commit."""
+    from update_pr import generated
+
+    kept = [
+        subject
+        for line, subject, files in listed
+        if not line.startswith("=")
+        and (subject == REPAIR_SUBJECT or not generated(subject, files))
+    ]
+    return kept if kept and not landed(root, tip, UPDATE_REF) else []
+
+
+def holds_alone(root: Path, tip: str) -> bool:
+    """`held_alone` for the commits that the update branch of this clone has now."""
+    from update_pr import branch_commits
+
+    listed = branch_commits(root, tip, UPDATE_REF, "--cherry-mark")
+    return held_alone(root, tip, kept_subjects(root, tip, listed))
+
+
+def held_alone(root: Path, tip: str, kept: list[str]) -> bool:
+    """The update branch alone holds a person's commits, so an update refuses to replace it; the base lacks the `kept` ones."""
+    from update_carriers import landed_elsewhere
+    from update_pr import generated_update, local_update_commits
+
+    return (
+        bool(kept)
+        and not generated_update(local_update_commits(root, tip))
+        and not landed_elsewhere(root, update_bases(root)[1], UPDATE_REF)
+    )
+
+
+def nothing_note(
+    root: Path, base: str, current: str | None, outcome: str | None, kept: list[str]
+) -> str:
+    """Why `update-pr` publishes nothing. `outcome` is what the update said; it is None when none ran, because the update branch alone holds a person's commits. An update that is ready with the release `current` of the base changes nothing there. `kept` has the `kept_subjects`."""
+    from hook_chain import SETUP_COMMAND
+
+    if outcome is None:
+        return f"Nothing was published. {left_over_note(root)}"
+    if not outcome.startswith((NO_NEWER, UP_TO_DATE, ready_message(current or ""))):
+        return "Nothing was published: the lines above give the reason."
+    if REPAIR_SUBJECT in kept:
+        return OLD_REPAIR.format(base=base, setup=SETUP_COMMAND)
+    if kept:
+        return HELD_TWICE.format(base=base)
+    return f"Nothing to publish: Hard Eng is current on {base}. Last update result: {last_result(root)}"
+
+
+def merged_update(root: Path, tip: str) -> bool:
+    """The update branch holds nothing the base lacks, so it is left over from a merged update."""
+    from update_pr import git_lines
+
+    branch = f"refs/heads/{UPDATE_BRANCH}"
+    ahead = git_lines(
+        root,
+        "rev-list",
+        "--count",
+        "--right-only",
+        "--cherry-pick",
+        f"{tip}...{branch}",
+    )
+    return ahead == ["0"] or landed(root, tip, branch)
+
+
+def landed_on_default(
+    root: Path, default: str, branch: str = f"refs/heads/{UPDATE_BRANCH}"
+) -> bool:
+    """Whether the default branch on origin holds each file that `branch` changed, for a project that ships to another branch. It fetches, so only a run that is about to refuse asks; an empty `default` or a failed fetch says no."""
+    try:
+        return bool(default) and landed(root, fetch_base(root, default), branch)
+    except subprocess.SubprocessError:
+        return False
 
 
 def branch_worktree(root: Path) -> Path | None:
@@ -131,6 +385,27 @@ def has_intent_to_add(worktree: Path) -> bool:
     return staged is None or visible != staged
 
 
+def built_commit(candidate: Path, tip: str) -> str | None:
+    """The update worktree is private, so its new HEAD is the updater's commit; a repair keeps the revision and needs its subject."""
+    commit = current_head(candidate)
+    if not commit or commit == tip:
+        return None
+    if revision_at(candidate, commit) != revision_at(candidate, tip):
+        return commit
+    subject = subprocess.check_output(
+        ["git", "log", "-1", "--format=%s", commit], cwd=candidate, text=True
+    )
+    return commit if subject.strip() == REPAIR_SUBJECT else None
+
+
+def failure_kind(error: Exception) -> type[Exception]:
+    """The base class a caller catches for this error; each takes one message."""
+    for kind in (UpdateWorktreeBlocked, subprocess.SubprocessError, OSError, TypeError):
+        if isinstance(error, kind):
+            return kind
+    return ValueError
+
+
 def save_worktree_edits(
     worktree: Path, holder: Path | None = None
 ) -> UpdateWorktreeBlocked:
@@ -146,7 +421,6 @@ def save_worktree_edits(
         return UpdateWorktreeBlocked(
             f"Finish the Git operation in {worktree}, then rerun `python3 .hooks/hard-eng.py update`."
         )
-    keep_branch = f"git -C {shlex.quote(str(holder))} switch -c <branch>"
     for path in submodule_names(worktree, None):
         nested = worktree / path
         if not (nested / ".git").exists():
@@ -173,20 +447,11 @@ def save_worktree_edits(
                 "--",
                 path,
             ):
-                return UpdateWorktreeBlocked(
-                    f"Keep the staged submodule change at {nested} on its own branch with `{keep_branch}`, then rerun `python3 .hooks/hard-eng.py update`."
-                )
+                return UpdateWorktreeBlocked(edits_stay(worktree, holder))
             return UpdateWorktreeBlocked(
                 f"Save the commit in {nested} on a branch and restore its recorded checkout, then rerun `python3 .hooks/hard-eng.py update`."
             )
-    if has_intent_to_add(worktree):
-        step = f"Keep the intent-to-add edits in {worktree} on their own branch with `{keep_branch}`"
-    else:
-        command = stash_command(worktree)
-        step = f"Save the edits in {worktree} with `{command}`"
-    return UpdateWorktreeBlocked(
-        f"{step}, then rerun `python3 .hooks/hard-eng.py update`."
-    )
+    return UpdateWorktreeBlocked(edits_stay(worktree, holder))
 
 
 PREPARED_UPDATE = "Hard Eng prepared update"
@@ -361,7 +626,7 @@ def reattachment_step(worktree: Path) -> str:
         "--ignore-submodules=all",
     )
     if edits:
-        attach = f"{stash_command(worktree)} && {attach}"
+        return f"Run `{stash_command(worktree)} && {attach}` to restore the update checkout, then {edits_back(worktree)}"
     return f"Run `{attach}` to restore the update checkout."
 
 
@@ -427,6 +692,12 @@ def prepared_update_tip(root: Path, tip: str, *, legacy: bool = False) -> bool:
             return False
         tip = previous
     return False
+
+
+def updater_wrote(root: Path, commit: str) -> bool:
+    return prepared_update_tip(
+        root, (query(None, root, "rev-parse", commit) or "").strip()
+    )
 
 
 def recorded_debt_amendment(root: Path, previous: str, tip: str, action: str) -> bool:

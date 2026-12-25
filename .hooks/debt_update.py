@@ -438,7 +438,9 @@ def _judge_join_or_merged(
     if not (actual is not None and foreign(root, base, actual)) and (
         dropped := dropped_foreign_mark(root, base, actual, True)
     ):
-        raise ValueError("\n".join(dropped))
+        from run_recap import Failures
+
+        raise Failures(dropped)
     if (
         not foreign(root, base, current)
         and join_base(root, base, own_record(root, base)) is not None
@@ -455,7 +457,9 @@ def _judge_join_or_merged(
                 f"HE-DEBT-SHRINK-ONLY: {DEBT_FILE} holds {extra} recorded line{'s' * (extra != 1)} already fixed on this branch; run {ADOPT}"
             )
         if problems:
-            raise ValueError("\n".join(problems))
+            from run_recap import Failures
+
+            raise Failures(problems)
         return 0
     if merged_change(root, base, current):
         require_shrink(root, base)
@@ -481,7 +485,7 @@ def _pending_judge_problems(
         from update_runner import UPDATE_BRANCH
 
         return [
-            f"HE-DEBT-SHRINK-ONLY: the waiting {DEBT_FILE} records no old finding of {', '.join(changed)}, which this update changed; set any edits aside with `git stash`, run `git fetch origin +{UPDATE_BRANCH}:refs/remotes/origin/{UPDATE_BRANCH}`, then `git switch --detach origin/{UPDATE_BRANCH}`, then `python3 .hooks/hard-eng.py update-pr`, so the update commit's own Hard Eng runs; it rebuilds the update when the base moved, records them into the update commit and replaces the branch"
+            f"HE-DEBT-SHRINK-ONLY: the waiting {DEBT_FILE} records no old finding of {', '.join(changed)}, which this update changed; if you have edits that are not committed, set them aside with `git stash`; run `git fetch origin +{UPDATE_BRANCH}:refs/remotes/origin/{UPDATE_BRANCH}`, then `git switch --detach origin/{UPDATE_BRANCH}`, then `python3 .hooks/hard-eng.py update-pr`, so the update commit's own Hard Eng runs; it rebuilds the update when the base moved, records those findings into the update commit and replaces the branch; then go back with `git checkout -`, and if you set edits aside, put them back with `git stash pop`"
         ]
     if kind != "env":
         return []
@@ -547,12 +551,10 @@ def judge_update(
                 fresh.gates[key] = fresh.gates.get(key, Counter()) | unseen
         fresh.rules = current.rules if only else fresh.rules
         fresh.schedules = added_schedule(fresh, start)
-        extra = (flat(current) - flat(fresh)).total()
-        missing = (flat(fresh) - flat(current)).total()
-        if extra or missing:
-            problems.append(
-                f"HE-DEBT-SHRINK-ONLY: the update's {DEBT_FILE} holds {extra} line{'s' * (extra != 1)} a fresh scan does not find and lacks {missing} it finds; run {UPDATE_ADOPT} on this branch"
-            )
+        if flat(current) != flat(fresh):
+            from debt_blocked import mismatch
+
+            problems.append(mismatch(actual, fresh, run[1]))
         elif not cleared_record(
             actual,
             kind,
@@ -567,7 +569,9 @@ def judge_update(
         if kind == "env":
             problems += env_update_problems(root, base, current, before, not only)
     if problems:
-        raise ValueError("\n".join(problems))
+        from run_recap import Failures
+
+        raise Failures(problems)
     return 0
 
 

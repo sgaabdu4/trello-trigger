@@ -9,9 +9,10 @@ from typing import TYPE_CHECKING
 from flutter_screens import flutter_packages
 from generated_marks import generated_sources
 from plans import _is_test as is_test_path
-from project_files import UNOWNED
+from project_files import UNOWNED, name_path
+from source_scan import once
 from ui_audit_rules import whole_design_findings
-from ui_exempt import STRING, code_of, exemption, image_parts, pdf_scripts
+from ui_exempt import STRING_OR_COMMENT, code_of, exemption, image_parts, pdf_scripts
 from ui_library import (
     BASE_STEP,
     INDEX_NAME,
@@ -71,7 +72,7 @@ def owned_texts(root: Path, texts: dict[str, str]) -> dict[str, str]:
     names = [
         name
         for name in texts
-        if not name.startswith(UNOWNED) and not is_test_path(PurePosixPath(name))
+        if not name.startswith(UNOWNED) and not is_test_path(name_path(name))
     ]
     skipped = generated_sources(root, names)
     return {name: texts[name] for name in names if name not in skipped}
@@ -84,7 +85,7 @@ def judged_names(root: Path, texts: dict[str, str], ui_paths: list[str]) -> list
         if name.endswith(WEB_SUFFIXES + NATIVE_SUFFIXES)
         and not name.startswith(UNOWNED)
         and inside(name, ui_paths)
-        and not is_test_path(PurePosixPath(name))
+        and not is_test_path(name_path(name))
     ]
     skipped = generated_sources(root, names)
     return [name for name in names if name not in skipped]
@@ -104,6 +105,10 @@ CONFIG_VALUE_END = re.compile(r"[,\n}]")
 def only_custom_properties(name: str, text: str) -> bool:
     if not name.endswith(STYLE_SUFFIXES):
         return False
+    return once("ui properties", text, lambda: _only_custom_properties(text))
+
+
+def _only_custom_properties(text: str) -> bool:
     rest = CSS_IMPORT.sub("", code_of(text))
     return bool(rest.strip()) and not TOKEN_BLOCK.sub("", rest).strip()
 
@@ -158,7 +163,7 @@ def config_colour_names(text: str) -> set[str]:
 def defined_colours(texts: dict[str, str]) -> set[str]:
     names: set[str] = set()
     for name, text in texts.items():
-        if PurePosixPath(name).name.startswith("tailwind.config."):
+        if name_path(name).name.startswith("tailwind.config."):
             names |= config_colour_names(text)
         elif name.endswith(STYLE_SUFFIXES):
             code = code_of(text)
@@ -204,27 +209,32 @@ def shown_colour(line: str, hit: re.Match[str]) -> str:
     return named[0] if named else hit[0].strip()
 
 
-BLOCK_COMMENT = re.compile(
-    STRING + r"|(?:^|(?<=\s))//[^\n]*|/\*.*?\*/|<!--.*?-->",
-    re.DOTALL | re.MULTILINE,
-)
+BLOCK_COMMENT = re.compile(STRING_OR_COMMENT + r"|<!--.*?-->", re.DOTALL)
 LINE_COMMENT_START = re.compile(r"\s*//")
 
 
 def blank_comment(hit: re.Match[str]) -> str:
     """A block comment becomes its line breaks; a string is kept whole, so a /* inside it opens nothing, and a line comment is kept as it is, so a /* inside it opens nothing."""
-    if hit["string"] or hit[0].startswith("//"):
-        return hit[0]
-    return "\n" * hit[0].count("\n")
+    if hit[0].startswith(("/*", "<!--")):
+        return "\n" * hit[0].count("\n")
+    return hit[0]
+
+
+def without_block_comments(text: str) -> str:
+    if "/*" not in text and "<!--" not in text:
+        return text
+    return once("ui blocks", text, lambda: BLOCK_COMMENT.sub(blank_comment, text))
 
 
 def code_lines(text: str) -> list[tuple[int, str]]:
     """The lines that hold code: block comments are cut with their line breaks kept, and a whole `//` line is skipped."""
+    return once("ui lines", text, lambda: _code_line_list(text))
+
+
+def _code_line_list(text: str) -> list[tuple[int, str]]:
     return [
         (number, line)
-        for number, line in enumerate(
-            BLOCK_COMMENT.sub(blank_comment, text).splitlines(), 1
-        )
+        for number, line in enumerate(without_block_comments(text).splitlines(), 1)
         if line.strip() and not LINE_COMMENT_START.match(line)
     ]
 
@@ -284,7 +294,7 @@ def coverage_findings(
         for name, text in texts.items()
         if not name.startswith(UNOWNED)
         and not inside(name, ui_paths)
-        and not is_test_path(PurePosixPath(name))
+        and not is_test_path(name_path(name))
         and (
             name.endswith(COMPONENT_SUFFIXES)
             or (
@@ -420,11 +430,11 @@ def mixed_token_note(
 
 
 def compared_token_file(name: str, text: str, ui_paths: list[str]) -> bool:
-    if PurePosixPath(name).name.startswith("tailwind.config."):
+    if name_path(name).name.startswith("tailwind.config."):
         return True
     return (
         inside(name, ui_paths)
-        and not is_test_path(PurePosixPath(name))
+        and not is_test_path(name_path(name))
         and (
             (
                 name.endswith(NATIVE_SUFFIXES)
@@ -572,7 +582,7 @@ def _has_app_script(text: str) -> bool:
 
 def html_entry(name: str, text: str) -> bool:
     """An HTML file that can be a client-rendered app entry: not in a copied folder, and holding an active module or Flutter loader script tag."""
-    path = PurePosixPath(name)
+    path = name_path(name)
     return (
         path.suffix == ".html"
         and not COPIED_FOLDERS & set(path.parts[:-1])
@@ -628,6 +638,8 @@ def ui_findings_whole(
     )
     from ui_loading import loading_findings
     from ui_lost_utility import lost_utility_whole
+    from ui_page_template import page_template_findings
+    from ui_part_style import part_style_findings
 
     index_layers = read_index_layers(owned.get("UI-LIBRARY.md", ""))
     return (
@@ -655,8 +667,12 @@ def ui_findings_whole(
         + screen_style_findings(texts, web_judged, library, token_set, exempt_set)
         + disclosure_findings(texts, web_judged, library, token_set, exempt_set)
         + lost_utility_whole(root, texts, web_judged)
+        + part_style_findings(root, texts, web_judged, library, token_set, exempt_set)
         + near_copy_findings(owned, library)
         + layer_import_findings(owned, library, index_layers)
+        + page_template_findings(
+            root, owned, web_judged, library, index_layers, exempt_set
+        )
         + native_screen_style_findings(
             texts,
             [name for name in native_judged if not exemption(name, texts[name])],
@@ -667,11 +683,21 @@ def ui_findings_whole(
     )
 
 
+def ui_kind(
+    header: str, texts: dict[str, str], hits: list[str]
+) -> tuple[str, list[str]]:
+    """The header and the lines of the UI findings; a missing `ui_paths` is one line with no header, and a loading finding adds the shared skeleton part to the header."""
+    if hits[0].startswith("UI files found"):
+        return "", hits[:1]
+    from ui_loading import skeleton_note
+
+    return header + skeleton_note(texts, hits), hits
+
+
 HOLDER = re.compile(
     r"""^(?:(export\s+)?const\s+(\w+)\s*(?::[^=\n]+)?=\s*(?:(?:cn|clsx|classNames|twMerge)\(([^)]*)\)|\{((?:(?!^export\b).)*?)(?:\}(?:\s*as\s+const)?\s*;?\s*$|^\})|((["'`])(?:\\.|(?!\6)[^\\])*\6))|export\s+default\s+((["'`])(?:\\.|(?!\8)[^\\])*\8))""",
     re.MULTILINE | re.DOTALL,
 )
-EXPORT_LIST = re.compile(r"^export\s*\{([^}]*)\}(?!\s*from\b)", re.MULTILINE)
 IMPORT_CLAUSE = re.compile(
     r"""^[ \t]*import\s+(?!type\b)([^'";]+?)\s*\bfrom\s*(['"])([^'"]+)\2""",
     re.MULTILINE,
@@ -736,18 +762,14 @@ def held_classes(body: str, allowed: set[str]) -> list[str]:
 def library_class_exports(
     texts: dict[str, str], library: list[str], allowed: set[str]
 ) -> dict[str, set[str]]:
+    from ui_exports import listed_exports
     from ui_raw import SCRIPT_SUFFIXES
 
     exports: dict[str, set[str]] = {}
     for name, text in texts.items():
         if name.endswith(SCRIPT_SUFFIXES) and inside(name, library):
             listed = {
-                local.strip(): (alias or local).strip()
-                for hit in EXPORT_LIST.finditer(text)
-                for local, _, alias in (
-                    item.partition(" as ") for item in hit[1].split(",")
-                )
-                if local.strip() and (alias or local).strip() != "default"
+                local: own for local, own in listed_exports(text) if own != "default"
             }
             held = {
                 "default" if hit[2] is None else hit[2] if hit[1] else listed[hit[2]]
@@ -861,12 +883,12 @@ def _bare_lead(body: str, allowed: set[str]) -> bool:
 
 def template_lines(text: str, suffix: str) -> list[tuple[int, str]]:
     """Each line of every multi-line template literal, with `${x}` where a value was, so a line reads as it would on one line."""
-    from source_scan import scan
+    from source_scan import scanned_spans
 
     found: list[tuple[int, str]] = []
     open_templates: list[list[tuple[int, int]]] = []
     last = text.rfind("`")
-    for comment, start, close, _ in scan(text, suffix):
+    for comment, start, close, _ in scanned_spans(text, suffix):
         if start > last and not open_templates:
             break
         if comment or text[start] not in "`}":

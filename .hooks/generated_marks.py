@@ -7,7 +7,7 @@ import sys
 from fnmatch import fnmatchcase
 from pathlib import Path, PurePosixPath
 
-from project_files import GIT_LISTING, git_folder, is_ci_env
+from project_files import GIT_LISTING, git_folder, is_ci_env, left_out
 
 GENERATED_KEYS = {"linguist-generated", "linguist-vendored"}
 ONE_COMMIT = "HARD_ENG_ONE_COMMIT"
@@ -146,6 +146,7 @@ def listed_with_blobs(root: Path) -> list[str]:
             "--others",
             *compare,
             "--exclude-standard",
+            *left_out(),
         ],
         cwd=root,
         text=True,
@@ -270,7 +271,7 @@ def tracked_index(top: Path) -> dict[str, str]:
         listed = LISTINGS.get(top)
         if listed is None:
             listed = subprocess.run(
-                [*GIT_LISTING, "ls-files", "-s", "-z"],
+                [*GIT_LISTING, "ls-files", "-s", "-z", *left_out()],
                 cwd=top,
                 capture_output=True,
                 check=False,
@@ -527,8 +528,13 @@ def folder_of(pattern: str, name: str) -> str | None:
 
 
 def hidden_by_exact_marks(
-    root: Path, name: str, keys: set[str], temp_dir: str | None = None
+    root: Path,
+    name: str,
+    keys: set[str],
+    temp_dir: str | None = None,
+    prove: bool = True,
 ) -> bool:
+    """Whether a mark that names the file exactly, or a proven copy's folder, hides it; without `prove` a folder mark counts with no proof and no Git."""
     top = repository_top(root)
     full = PurePosixPath((root.resolve() / name).relative_to(top).as_posix())
     folder = full.parent
@@ -545,7 +551,7 @@ def hidden_by_exact_marks(
         kind = mark_kind(pattern)
         if kind is None or not regex(pattern).fullmatch(relative):
             continue
-        if kind != "folder":
+        if kind != "folder" or not prove:
             return True
         held = folder_of(pattern, relative)
         prefix = str(full)[: len(str(full)) - len(relative)]
@@ -617,6 +623,16 @@ def marked_by_git(
         for name, key, value in zip(attributes[::3], attributes[1::3], attributes[2::3])
         if key in keys and value in {"set", "true"}
     }
+
+
+RECORD = "hard-eng.debt.json"
+
+
+def record_skip(root: Path) -> set[str]:
+    """The debt record while it holds the record alone: its lines only repeat tool output, so HE-NO-SWITCH-OFF does not read it as source."""
+    from debt import holds_record_only
+
+    return {RECORD} if holds_record_only(root / RECORD) else set()
 
 
 def generated_sources(
@@ -724,3 +740,21 @@ def main_localization_file(package: Path) -> LocalizationOutput:
         default = localization_file({})
         return None if default is None else (None, default.name)
     return None if main is None else (main.parent, main.name)
+
+
+GENERATED_FILES_NOTE = (
+    "Generated Dart files are missing in this checkout. Run the code generation of "
+    "this package, then run the check again. Give the gate that runs it the role "
+    "`generated` in hard-eng.gates.json: a new checkout then runs it one time before "
+    "this gate.\n"
+)
+
+
+def generated_files_note(command: list[str], code: int, output: str) -> str:
+    """The step to take when a failed Dart analysis reports generated files that do not exist."""
+    analysis = command[:2] in (["dart", "analyze"], ["flutter", "analyze"])
+    return (
+        GENERATED_FILES_NOTE
+        if code and analysis and "uri_has_not_been_generated" in output
+        else ""
+    )

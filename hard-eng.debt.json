@@ -4,6 +4,10 @@
     {
       "total": 693,
       "prs": 2
+    },
+    {
+      "total": 128,
+      "prs": 0
     }
   ],
   "gates": {
@@ -71,12 +75,12 @@
       "duplicate painted box definitions (...) are copies; keep one box part in the library": 3,
       "public/app.js:N: a base element (<button) outside the library. Make it a part of the shared library and use that part": 4,
       "public/index.html:N: a base element (<button) outside the library. Make it a part of the shared library and use that part": 7,
-      "public/index.html:N: a colour typed in the file (#FNFNFN). Use a token of the design source (a custom property or a theme colour). A colour that no token holds changes DESIGN.md: ask the person and record their yes in a plan row first": 1,
-      "public/index.html:N: a colour typed in the file (#ND). Use a token of the design source (a custom property or a theme colour). A colour that no token holds changes DESIGN.md: ask the person and record their yes in a plan row first": 1,
+      "public/index.html:N: a colour typed in the file (#FNFNFN). Use a token of the design source (a custom property or a theme colour). A colour that no token holds changes DESIGN.md: ask the person and record their yes in the plan first": 1,
+      "public/index.html:N: a colour typed in the file (#ND). Use a token of the design source (a custom property or a theme colour). A colour that no token holds changes DESIGN.md: ask the person and record their yes in the plan first": 1,
       "public/index.html:N: a screen uses utility classes (hidden); compose library parts instead": 10,
-      "public/styles.css:N: a colour typed in the file (#N). Use a token of the design source (a custom property or a theme colour). A colour that no token holds changes DESIGN.md: ask the person and record their yes in a plan row first": 4,
-      "public/styles.css:N: a colour typed in the file (#ffffff). Use a token of the design source (a custom property or a theme colour). A colour that no token holds changes DESIGN.md: ask the person and record their yes in a plan row first": 5,
-      "public/styles.css:N: a colour typed in the file (rgba(N, N, N, N.N)). Use a token of the design source (a custom property or a theme colour). A colour that no token holds changes DESIGN.md: ask the person and record their yes in a plan row first": 3,
+      "public/styles.css:N: a colour typed in the file (#N). Use a token of the design source (a custom property or a theme colour). A colour that no token holds changes DESIGN.md: ask the person and record their yes in the plan first": 4,
+      "public/styles.css:N: a colour typed in the file (#ffffff). Use a token of the design source (a custom property or a theme colour). A colour that no token holds changes DESIGN.md: ask the person and record their yes in the plan first": 5,
+      "public/styles.css:N: a colour typed in the file (rgba(N, N, N, N.N)). Use a token of the design source (a custom property or a theme colour). A colour that no token holds changes DESIGN.md: ask the person and record their yes in the plan first": 3,
       "public/styles.css:N: a page width limit outside the library (.page, max-width: Npx); make it a library part": 1,
       "public/styles.css:N: a page-made box outside the library (.brand-mark); make it a library part": 1,
       "public/styles.css:N: a page-made box outside the library (.card); make it a library part": 1,
@@ -96,23 +100,23 @@
       "public/styles.css:N: a page-made box outside the library (.status-pill); make it a library part": 1,
       "public/styles.css:N: a page-made box outside the library (.toast); make it a library part": 1,
       "public/styles.css:N: a page-made box outside the library (.toggle-btn); make it a library part": 1,
-      "public/styles.css:N: a size typed in the file (border-radius: Npx). Use a spacing, size, radius or font size token of the design source. A value that no token holds changes DESIGN.md: ask the person and record their yes in a plan row first": 9,
-      "public/styles.css:N: a size typed in the file (bottom: Npx). Use a spacing, size, radius or font size token of the design source. A value that no token holds changes DESIGN.md: ask the person and record their yes in a plan row first": 1,
-      "public/styles.css:N: a size typed in the file (font-size: N.Npx). Use a spacing, size, radius or font size token of the design source. A value that no token holds changes DESIGN.md: ask the person and record their yes in a plan row first": 8,
-      "public/styles.css:N: a size typed in the file (font-size: Npx). Use a spacing, size, radius or font size token of the design source. A value that no token holds changes DESIGN.md: ask the person and record their yes in a plan row first": 13,
-      "public/styles.css:N: a size typed in the file (gap: Npx). Use a spacing, size, radius or font size token of the design source. A value that no token holds changes DESIGN.md: ask the person and record their yes in a plan row first": 19,
-      "public/styles.css:N: a size typed in the file (height: Npx). Use a spacing, size, radius or font size token of the design source. A value that no token holds changes DESIGN.md: ask the person and record their yes in a plan row first": 8,
-      "public/styles.css:N: a size typed in the file (left: Npx). Use a spacing, size, radius or font size token of the design source. A value that no token holds changes DESIGN.md: ask the person and record their yes in a plan row first": 2,
-      "public/styles.css:N: a size typed in the file (margin-bottom: Npx). Use a spacing, size, radius or font size token of the design source. A value that no token holds changes DESIGN.md: ask the person and record their yes in a plan row first": 2,
-      "public/styles.css:N: a size typed in the file (margin-top: Npx). Use a spacing, size, radius or font size token of the design source. A value that no token holds changes DESIGN.md: ask the person and record their yes in a plan row first": 4,
-      "public/styles.css:N: a size typed in the file (margin: Npx). Use a spacing, size, radius or font size token of the design source. A value that no token holds changes DESIGN.md: ask the person and record their yes in a plan row first": 1,
-      "public/styles.css:N: a size typed in the file (max-height: Npx). Use a spacing, size, radius or font size token of the design source. A value that no token holds changes DESIGN.md: ask the person and record their yes in a plan row first": 1,
-      "public/styles.css:N: a size typed in the file (max-width: Npx). Use a spacing, size, radius or font size token of the design source. A value that no token holds changes DESIGN.md: ask the person and record their yes in a plan row first": 1,
-      "public/styles.css:N: a size typed in the file (min-height: Npx). Use a spacing, size, radius or font size token of the design source. A value that no token holds changes DESIGN.md: ask the person and record their yes in a plan row first": 2,
-      "public/styles.css:N: a size typed in the file (min-width: Npx). Use a spacing, size, radius or font size token of the design source. A value that no token holds changes DESIGN.md: ask the person and record their yes in a plan row first": 1,
-      "public/styles.css:N: a size typed in the file (padding: Npx). Use a spacing, size, radius or font size token of the design source. A value that no token holds changes DESIGN.md: ask the person and record their yes in a plan row first": 30,
-      "public/styles.css:N: a size typed in the file (top: Npx). Use a spacing, size, radius or font size token of the design source. A value that no token holds changes DESIGN.md: ask the person and record their yes in a plan row first": 1,
-      "public/styles.css:N: a size typed in the file (width: Npx). Use a spacing, size, radius or font size token of the design source. A value that no token holds changes DESIGN.md: ask the person and record their yes in a plan row first": 11
+      "public/styles.css:N: a size typed in the file (border-radius: Npx). Use a spacing, size, radius or font size token of the design source. A value that no token holds changes DESIGN.md: ask the person and record their yes in the plan first": 9,
+      "public/styles.css:N: a size typed in the file (bottom: Npx). Use a spacing, size, radius or font size token of the design source. A value that no token holds changes DESIGN.md: ask the person and record their yes in the plan first": 1,
+      "public/styles.css:N: a size typed in the file (font-size: N.Npx). Use a spacing, size, radius or font size token of the design source. A value that no token holds changes DESIGN.md: ask the person and record their yes in the plan first": 8,
+      "public/styles.css:N: a size typed in the file (font-size: Npx). Use a spacing, size, radius or font size token of the design source. A value that no token holds changes DESIGN.md: ask the person and record their yes in the plan first": 13,
+      "public/styles.css:N: a size typed in the file (gap: Npx). Use a spacing, size, radius or font size token of the design source. A value that no token holds changes DESIGN.md: ask the person and record their yes in the plan first": 19,
+      "public/styles.css:N: a size typed in the file (height: Npx). Use a spacing, size, radius or font size token of the design source. A value that no token holds changes DESIGN.md: ask the person and record their yes in the plan first": 8,
+      "public/styles.css:N: a size typed in the file (left: Npx). Use a spacing, size, radius or font size token of the design source. A value that no token holds changes DESIGN.md: ask the person and record their yes in the plan first": 2,
+      "public/styles.css:N: a size typed in the file (margin-bottom: Npx). Use a spacing, size, radius or font size token of the design source. A value that no token holds changes DESIGN.md: ask the person and record their yes in the plan first": 2,
+      "public/styles.css:N: a size typed in the file (margin-top: Npx). Use a spacing, size, radius or font size token of the design source. A value that no token holds changes DESIGN.md: ask the person and record their yes in the plan first": 4,
+      "public/styles.css:N: a size typed in the file (margin: Npx). Use a spacing, size, radius or font size token of the design source. A value that no token holds changes DESIGN.md: ask the person and record their yes in the plan first": 1,
+      "public/styles.css:N: a size typed in the file (max-height: Npx). Use a spacing, size, radius or font size token of the design source. A value that no token holds changes DESIGN.md: ask the person and record their yes in the plan first": 1,
+      "public/styles.css:N: a size typed in the file (max-width: Npx). Use a spacing, size, radius or font size token of the design source. A value that no token holds changes DESIGN.md: ask the person and record their yes in the plan first": 1,
+      "public/styles.css:N: a size typed in the file (min-height: Npx). Use a spacing, size, radius or font size token of the design source. A value that no token holds changes DESIGN.md: ask the person and record their yes in the plan first": 2,
+      "public/styles.css:N: a size typed in the file (min-width: Npx). Use a spacing, size, radius or font size token of the design source. A value that no token holds changes DESIGN.md: ask the person and record their yes in the plan first": 1,
+      "public/styles.css:N: a size typed in the file (padding: Npx). Use a spacing, size, radius or font size token of the design source. A value that no token holds changes DESIGN.md: ask the person and record their yes in the plan first": 30,
+      "public/styles.css:N: a size typed in the file (top: Npx). Use a spacing, size, radius or font size token of the design source. A value that no token holds changes DESIGN.md: ask the person and record their yes in the plan first": 1,
+      "public/styles.css:N: a size typed in the file (width: Npx). Use a spacing, size, radius or font size token of the design source. A value that no token holds changes DESIGN.md: ask the person and record their yes in the plan first": 11
     }
   }
 }

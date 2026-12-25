@@ -25,13 +25,14 @@ from decision_lines import (
     read_line,
     reused,
     scan_decisions,
+    spoken_quotes,
 )
 from look_answer import Item, fail_parts, part_item, with_opening
 from look_ends import block_lines, decisions_of, drop_parts, held
 from look_facts import FACTS, decided_by_code, fact_key
 from look_passes import branch_point, read_notice
 from look_pictures import Pictures, capture_records, measured_of
-from look_records import CODE_STAMP, owner_prefixes
+from look_records import CODE_STAMP, owner_prefixes, plan_options, renamed_problem
 from look_reviewer import folder_proof, run_first_reviewer
 from plans import is_plan_path, split_rule_line
 from project_files import keep
@@ -505,6 +506,7 @@ def decision_cites(
     for cite in cites:
         if not is_plan_path(Path(cite.path)):
             continue
+        options = plan_options(record, cite.path)
         spec = f"HEAD:{cite.path}"
         shown = subprocess.run(
             ["git", "show", spec], cwd=root, capture_output=True, check=True
@@ -520,7 +522,7 @@ def decision_cites(
                 raise problem(
                     f"the Decision line {cite.path}:{number} is outside the ux_reference "
                     "section of the plan, so it counts for nothing; move it into the "
-                    f"ux_reference, commit, and run `look --plan {cite.path}` again"
+                    f"ux_reference, commit, and run `look{options}` again"
                 )
         for entry in entries:
             place = entry.partition(" ")[0]
@@ -529,7 +531,7 @@ def decision_cites(
             if entry not in given:
                 raise problem(
                     f"the Decision line {place} is not among the Decision lines of this "
-                    f"record; run `look --plan {cite.path}` first"
+                    f"record; run `look{options}` first"
                 )
             found.append((place, entry.partition(" ")[2]))
     return found
@@ -541,6 +543,14 @@ class Owner(NamedTuple):
     routes: list[str]
     proven: bool
     line: str
+    said: list[str]
+
+
+def branch_owners(root: Path, head: str) -> list[Owner]:
+    """Each Decision line of the plans that this branch changes, at `head`, as `owners` reads it."""
+    given = branch_decisions(root, head)
+    gone = reused(given)
+    return [_owner(place, decision, "", gone) for place, decision in given]
 
 
 def branch_decisions(root: Path, head: str = "HEAD") -> list[tuple[str, Decision]]:
@@ -627,23 +637,23 @@ def reused_records(
 
 def owners(decisions: list[tuple[str, str]], gone: set[str]) -> list[Owner]:
     """Each cited Decision line as its place, the exact names of its choice, the routes among its quoted names (owner words prove only those), whether it can answer (a real date, quoted owner words that name each name of its choice, and an answer that no other line in `gone` (see `decision_lines.reused`) shares), and the line itself, whose routes `decision_lines.covers` reads for a judgement item."""
-    found: list[Owner] = []
-    for place, line in decisions:
-        if decision := read_line(line):
-            found.append(
-                Owner(
-                    place,
-                    quoted_names(decision.choice),
-                    [
-                        text
-                        for found in QUOTED.findall(decision.choice)
-                        if DECISION_ROUTE.fullmatch(text := next(p for p in found if p))
-                    ],
-                    bool(answered_names(decision)) and place not in gone,
-                    line,
-                )
-            )
-    return found
+    return [
+        _owner(place, decision, line, gone)
+        for place, line in decisions
+        if (decision := read_line(line))
+    ]
+
+
+def _owner(place: str, decision: Decision, line: str, gone: set[str]) -> Owner:
+    quotes = (next(p for p in found if p) for found in QUOTED.findall(decision.choice))
+    return Owner(
+        place,
+        quoted_names(decision.choice),
+        [text for text in quotes if DECISION_ROUTE.fullmatch(text)],
+        bool(answered_names(decision)) and place not in gone,
+        line,
+        [text for part in spoken_quotes(decision.approval) for text in part],
+    )
 
 
 def frame_routes(
@@ -819,6 +829,8 @@ def dispute(root: Path, args: argparse.Namespace) -> int:
         )
     if not isinstance(record, dict) or record.get("outcome") != "findings":
         raise problem("no findings record at this head for these images; run `look`")
+    if renamed := renamed_problem(root, record):
+        raise problem(renamed)
     item = " ".join(args.dispute.split())
     decisions = decision_cites(root, record, cites)
     found, items = group_of(record, item, bool(decisions))

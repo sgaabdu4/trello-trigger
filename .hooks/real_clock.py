@@ -1,6 +1,5 @@
 """A test that depends on wall time fails: a real clock read that no fake clock covers (see clock_scope), or a fixed-time wait in a UI or E2E test; a fixed time passed in, a fake clock advance or a wait for a condition passes."""
 
-import io
 import re
 import tokenize
 from bisect import bisect_left, bisect_right
@@ -11,13 +10,12 @@ from typing import TYPE_CHECKING
 
 from local_stack_layout import is_e2e_test
 from plans import _is_test as is_test_path
-from project_files import UNOWNED
+from project_files import UNOWNED, name_path
 from source_scan import (
     JAVASCRIPT,
-    PYTHON_LITERALS,
-    line_starts,
     newline_offsets,
-    scan,
+    python_marks,
+    scanned_spans,
 )
 
 if TYPE_CHECKING:
@@ -87,6 +85,12 @@ POSITIONAL_SELECTOR_HEADER = (
 SELECTOR_DIRECT_MARKS = (":nth-", "xpath=", "__", "._")
 XPATH_OPEN_MARKS = ("'//", '"//', "`//", "(//", ">> //", ".//")
 XPATH_STRATEGY_MARKS = ("By.xpath", "document.evaluate")
+XPATH_ALIAS_MARKS = ("xpath/", "xpath:", "'xpath'", '"xpath"') + (
+    "by_xpath",
+    "cy.xpath",
+    ".waitForXPath",
+    ".$x",
+)
 SELECTOR_CALL_HINTS = (
     "locator",
     "frameLocator",
@@ -106,6 +110,10 @@ SELECTOR_CALL_HINTS = (
     ".click",
     ".hover",
     "document.evaluate",
+    ".$",
+    ".waitForXPath",
+    "webdriverio",
+    "@wdio/globals",
 )
 PLAYWRIGHT_TAIL = (
     "wait for the element, the network call or the state instead; for a set length, "
@@ -198,7 +206,7 @@ CONSTANT = re.compile(r"true|\d[\d_]*")
 
 
 def language(name: str) -> str:
-    suffix = PurePosixPath(name).suffix
+    suffix = name_path(name).suffix
     if suffix in PYTHON:
         return "python"
     return "dart" if suffix == ".dart" else "javascript"
@@ -300,26 +308,22 @@ def hidden_spans(name: str, text: str, end: int) -> list[tuple[int, int, bool]]:
     suffix = PurePosixPath(name).suffix
     found: list[tuple[int, int, bool]] = []
     if suffix not in PYTHON:
-        for comment, start, close, _ in scan(text, suffix):
+        for comment, start, close, _ in scanned_spans(text, suffix):
             if start > end:
                 break
             found.append(
                 (start, close, True) if comment else (start + 1, close - 1, False)
             )
         return sorted(found)
-    starts = line_starts(text)
-    try:
-        for token in tokenize.generate_tokens(io.StringIO(text).readline):
-            start = starts[token.start[0] - 1] + token.start[1]
-            if start > end:
-                break
-            close = starts[token.end[0] - 1] + token.end[1]
-            if token.type == tokenize.COMMENT:
-                found.append((start, close, True))
-            elif token.type in PYTHON_LITERALS:
-                found.append((start + 1, close - 1, False))
-    except (tokenize.TokenError, SyntaxError):
-        return sorted(found)
+    for mark in python_marks(text)[0]:
+        if mark.start > end:
+            break
+        comment = mark.kind == tokenize.COMMENT
+        found.append(
+            (mark.start, mark.close, True)
+            if comment
+            else (mark.start + 1, mark.close - 1, False)
+        )
     return sorted(found)
 
 
@@ -642,7 +646,10 @@ def positional_selector_hits(name: str, text: str) -> list[str]:
         and (
             any(mark in text for mark in XPATH_OPEN_MARKS)
             or any(mark in text for mark in XPATH_STRATEGY_MARKS)
-            or (kind == "python" and ('"xpath"' in text or "'xpath'" in text))
+            or (
+                ("xpath" in text or "XPath" in text or ".$x" in text)
+                and any(mark in text for mark in XPATH_ALIAS_MARKS)
+            )
             or _has_xpath_strategy(text)
         )
     )
@@ -659,9 +666,9 @@ def real_clock_kinds(
 ) -> list[tuple[str, list[str]]]:
     """The clock, fixed-wait and positional-selector blocks for owned test or E2E files; each only when it has hits."""
     names = [
-        (name, is_test_path(PurePosixPath(name)))
+        (name, is_test_path(name_path(name)))
         for name in sorted(sources)
-        if not name.startswith(UNOWNED) and PurePosixPath(name).suffix in CLOCK_SUFFIXES
+        if not name.startswith(UNOWNED) and name_path(name).suffix in CLOCK_SUFFIXES
     ]
     clock: list[str] = []
     waits: list[str] = []

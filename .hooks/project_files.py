@@ -2,7 +2,6 @@
 
 import json
 import os
-import re
 import subprocess
 import sys
 import threading
@@ -152,15 +151,57 @@ DEPENDENCY_MANIFEST_FILES = (
         "composer.json",
     }
 )
+PYTEST_FILES = (
+    "pytest.toml",
+    ".pytest.toml",
+    "pytest.ini",
+    ".pytest.ini",
+    "pyproject.toml",
+    "tox.ini",
+    "setup.cfg",
+)
+PROTECTED_DIRECTORIES = {
+    ".github",
+    ".gitlab",
+    ".hooks",
+    ".agents",
+    ".claude",
+    "environments",
+    "migrations",
+}
+
+
+def _is_dependency_file(path: PurePosixPath) -> bool:
+    if PROTECTED_DIRECTORIES.intersection(path.parts[:-1]):
+        return False
+    return path.name in DEPENDENCY_MANIFEST_FILES or (
+        path.suffix == ".txt" and path.name.startswith(("requirements", "constraints"))
+    )
+
+
+def _pin_file(name: str) -> bool:
+    """A file that holds the tool pins the bump job moves: the pin table or a workflow."""
+    return name == PIN_TABLE or (name.startswith(".github/") and name.endswith(".yml"))
+
+
+def _bump_candidate(name: str) -> bool:
+    """A first look by path alone: a dependency file, an MCP file, a pin file or a skill submodule."""
+    return (
+        _is_dependency_file(PurePosixPath(name))
+        or name in MCP_FILES
+        or _pin_file(name)
+        or name.startswith(SKILL_SUBMODULES)
+    )
+
+
 INSTALL_STEP = "run the project's install to write the file, "
 KINDS = {".toml": "TOML", ".yaml": "YAML", ".yml": "YAML"}
 KEPT: dict[str, dict[tuple[str, ...], object]] = {}
 MAKING: dict[str, dict[tuple[str, ...], threading.Lock]] = {}
 MAKING_LOCK = threading.Lock()
-JSONC = re.compile(r'("(?:\\.|[^"\\])*")|//[^\n]*|/\*.*?\*/', re.DOTALL)
-TRAILING_COMMA = re.compile(r",(\s*[}\]])")
 # A file watcher answers late on a busy Mac; a listing gains nothing from it.
 GIT_LISTING = ("git", "-c", "core.fsmonitor=")
+LEFT_OUT: set[str] = set()
 SANDBOX_UV_CACHE = "HARD_ENG_SANDBOX_UV_CACHE"
 SANDBOX_UV_TOOLS = "HARD_ENG_SANDBOX_UV_TOOLS"
 SANDBOX_UV_FOLDER = "sandbox-uv-cache"
@@ -169,6 +210,8 @@ SOURCE_FILE = ".hooks/hard-eng-source.json"
 UNOWNED = (".hooks/", ".agents/", ".claude/")
 UPDATE_BRANCH = "hard-eng/update"
 UPDATE_REF = f"refs/heads/{UPDATE_BRANCH}"
+UPDATE_SUBJECT = "Update Hard Eng to "
+UPDATE_ORIGIN = "From release "
 NIGHTLY_CONFIGS: dict[Path, "NightlyConfig | None"] = {}
 NIGHTLY_UNCONFIGURED: list[Path | None] = [None]
 
@@ -260,9 +303,10 @@ def installed_paths(root: Path) -> list[str]:
 
 
 def scan_exclusions(
-    root: Path, *, legacy_hooks: bool = False
+    root: Path, *, legacy_hooks: bool = False, record: dict[str, object] | None = None
 ) -> tuple[set[str], tuple[str, ...]]:
-    if (record := installed_record(root)) is None:
+    """The files and folders that an install record lists: `record`, or the one in the checkout."""
+    if record is None and (record := installed_record(root)) is None:
         return set(), ()
     files = record.get("files")
     if isinstance(files, list):
@@ -426,12 +470,34 @@ def is_ci_env() -> bool:
     return os.environ.get("GITHUB_ACTIONS") == "true" or is_gitlab_ci()
 
 
+def runs_as_ci() -> bool:
+    """This process runs as CI: a hosted runner, or any other job that sets `CI`."""
+    return is_ci_env() or bool(os.environ.get("CI"))
+
+
+def name_path(name: str) -> PurePosixPath:
+    """The path of a listed name, parsed one time for all rules of one scan."""
+    return keep("folders", ("path", name), lambda: PurePosixPath(name))
+
+
+def is_link(root: Path, name: str) -> bool:
+    return os.path.islink(os.path.join(root, name))
+
+
 def git_folder(root: Path) -> Path:
     """The work tree's own Git folder: `.git`, or the folder that its `gitdir:` line names."""
     folder = root / ".git"
     if folder.is_file():
         folder = root / folder.read_text().split("gitdir:", 1)[1].strip()
     return folder
+
+
+def log_size(root: Path) -> int:
+    """The size of the log of each move of this work tree's HEAD; 0 with no log."""
+    try:
+        return (git_folder(root) / "logs/HEAD").stat().st_size
+    except FileNotFoundError:
+        return 0
 
 
 @contextmanager
@@ -716,8 +782,17 @@ def replace_file(
     atomic_replace(target, content, mode, follow_symlink=follow_symlink)
 
 
+def left_out() -> list[str]:
+    """What each Git listing adds at its end, so that the second look of a Stop sees no path of `LEFT_OUT`; nothing while no path is hidden."""
+    return [f":(exclude,top,literal){name}" for name in sorted(LEFT_OUT)]
+
+
 def git_stdout(root: Path, *args: str, env: dict[str, str] | None = None) -> str | None:
-    """Run git in root and return stdout when exit code is 0, else None."""
+    """Run git in root and return stdout when exit code is 0, else None; a guarded check (`env`) starts it through the guarded runner, which refuses any other exit."""
+    if env is not None:
+        from worktree_guard import guarded_run
+
+        return guarded_run(["git", *args], root, env, answers=(0,))[1]
     done = subprocess.run(
         ["git", *args],
         cwd=root,
@@ -734,6 +809,14 @@ def update_branch_tip(root: Path) -> str:
     return (
         git_stdout(root, "rev-parse", "--verify", "--quiet", UPDATE_REF) or ""
     ).strip()
+
+
+def moved_from(read: "Callable[[str], str | None]", new: str, old: object) -> bool:
+    """The update commit says that it moved `old` to `new`: the search for a commit without these words then leaves it."""
+    subject = f"^{UPDATE_SUBJECT}{new}"
+    words = f"{subject}..{UPDATE_ORIGIN}{old}[.]"
+    before = read(f"{UPDATE_REF}^{{/{subject}}}^{{/!-{words}}}")
+    return before not in (None, new)
 
 
 def dependency_free(directory: Path) -> bool:
@@ -753,71 +836,6 @@ def dependency_free(directory: Path) -> bool:
     )
 
 
-def expanded(value: object) -> bool:
-    if isinstance(value, dict):
-        return bool(value)
-    return isinstance(value, list) and any(expanded(item) for item in value)
-
-
-def json_text(
-    value: object, layout: tuple[str, int, int], indent: str = "", used: int = 0
-) -> str:
-    unit, tab, width = layout
-    if isinstance(value, list) and not expanded(value):
-        flat = json.dumps(value, separators=(", ", ": "))
-        if used + len(flat) <= width:
-            return flat
-    if not isinstance(value, (dict, list)) or not value:
-        return json.dumps(value)
-    inner = indent + unit
-    entries = (
-        [(f"{json.dumps(key)}: ", item) for key, item in value.items()]
-        if isinstance(value, dict)
-        else [("", item) for item in value]
-    )
-    last = len(entries) - 1
-    body = ",\n".join(
-        inner
-        + head
-        + json_text(
-            item,
-            layout,
-            inner,
-            len((inner + head).expandtabs(tab)) + (index < last),
-        )
-        for index, (head, item) in enumerate(entries)
-    )
-    opening, closing = "{}" if isinstance(value, dict) else "[]"
-    return f"{opening}\n{body}\n{indent}{closing}"
-
-
-def biome_formatters(
-    path: Path, seen: set[Path]
-) -> tuple[dict[str, int | str], dict[str, int | str]]:
-    """The formatter and json.formatter options of a Biome file after the local files it extends."""
-    path = path.resolve()
-    if path in seen or not path.is_file():
-        return {}, {}
-    seen.add(path)
-    try:
-        text = JSONC.sub(lambda match: match[1] or "", path.read_text())
-        config = json.loads(TRAILING_COMMA.sub(r"\1", text))
-    except (OSError, ValueError):
-        return {}, {}
-    extends = config.get("extends", [])
-    formatter: dict[str, int | str] = {}
-    own: dict[str, int | str] = {}
-    for name in [extends] if isinstance(extends, str) else extends:
-        if not isinstance(name, str):
-            continue
-        inherited = biome_formatters(path.parent / name, seen)
-        formatter, own = {**formatter, **inherited[0]}, {**own, **inherited[1]}
-    return (
-        {**formatter, **config.get("formatter", {})},
-        {**own, **config.get("json", {}).get("formatter", {})},
-    )
-
-
 def workspace_matches(relative: str, members: list[str]) -> bool:
     return any(
         fnmatchcase(relative, pattern)
@@ -832,6 +850,9 @@ def workspace_matches(relative: str, members: list[str]) -> bool:
 
 SIZED_SUFFIXES = (".py", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".mts")
 SIZED_SUFFIXES += (".cts", ".dart", ".sh", ".bash")
+
+
+DISK_TEMPORARY = Path("/var/tmp")
 
 
 def temporary_root() -> Path:

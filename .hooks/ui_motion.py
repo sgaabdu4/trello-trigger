@@ -1,8 +1,21 @@
 """Page script text for the motion and shift rules of `browser measure` and the share of empty space on the first screen. It reads the shared element pass of ui_shape; a frame box (a frame the page cannot read, or capture's holder for it) runs its own motion, so it is not judged."""
 
 import json
+import re
+from pathlib import Path
 
-MOTION_LIMITS = {"max_ms": 500, "cell_px": 32, "min_region_px": 64, "press_px": 4}
+LAYOUT = "^(width|height|top|left|right|bottom|margin|padding|min-|max-)"
+ALSO = "inset|inline-size|block-size|flex|gap|row-gap|column|grid|font|line-height|letter-|word-|text-indent|aspect-ratio|zoom|vertical-align|tab-size|order|--"
+FLOW = re.compile(f"{LAYOUT}|^({ALSO})|^border(?!.*(color|radius|image))")
+NAME = re.compile(r"(?!all$)-?[a-z_][\w-]*")
+TIME = re.compile(r"(\d*\.?\d+)(ms|s)( endless)?")
+MOTION_LIMITS = {
+    "max_ms": 500,
+    "cell_px": 32,
+    "min_region_px": 64,
+    "press_px": 4,
+    "bone_px": 32,
+}
 MOTION_RULES = {
     "motion-limits": "Design system",
     "motion-guard": "Design system",
@@ -12,7 +25,7 @@ MOTION_RULES = {
 }
 MOTION_JS = r"""{
 const MO = MOTION_JSON;
-const LAYOUT = /^(width|height|top|left|right|bottom|margin|padding|min-|max-)/;
+const LAYOUT = new RegExp(MO.layout), FLOW = new RegExp(MO.flow);
 const ENTERS = "[role=dialog],[role=alertdialog],[role=menu],[role=tooltip],[role=alert],[role=status],[popover],dialog";
 const seconds = (v) => (v.endsWith("ms") ? parseFloat(v) : parseFloat(v) * 1000);
 const frameProps = new Map();
@@ -59,24 +72,48 @@ const animProps = (el, name) => {
   return frameProps.get(name) || new Set();
 };
 const discloses = (el) => !!el.closest("details") || (!!el.id && !!document.querySelector(`[aria-expanded][aria-controls~="${CSS.escape(el.id)}"]`));
-const layoutMove = (el, property, ms, bar) => { if (LAYOUT.test(property) && !(property === "height" && discloses(el)) && !el.closest(bar)) report({ rule: "motion-limits", at: gist(el), why: property, ms }); };
-let moves = false;
+const layoutMove = (el, property, ms, bar) => { if (LAYOUT.test(property) && !(property === "height" && discloses(el)) && !el.closest(bar)) report(markSpot(el, { rule: "motion-limits", at: gist(el), why: property, ms })); };
+const calm = matchMedia("(prefers-reduced-motion: reduce)").matches, declared = new Map(Object.entries(window.__heDesign || {}));
+const approval = (kind, name) => (calm ? undefined : declared.get(`${kind} ${name}`));
+const judgeTime = (el, ms, yes) => { if (ms > (yes ? yes[0] + 0.001 : MO.max_ms)) report(markSpot(el, { rule: "motion-limits", at: gist(el), why: "duration", ms, ...(yes && { limit_ms: yes[0] }) })); };
+const inBusy = (el) => !!el.closest("[role=status],[role=progressbar],[aria-busy=true]");
+const bone = (el, name) => !(el instanceof SVGElement) && !el.textContent.trim() && Boolean(el.closest("[data-slot=skeleton],[class*=skeleton i],[class*=shimmer i]") || (el.getBoundingClientRect().width >= MO.bone_px && (el.matches(".animate-pulse") || /skeleton|shimmer/i.test(name))));
+const SKELETON_FIX = { skeleton: true, fix: "a skeleton: put it inside the loading region that has role=status" };
+const nth = (list, i) => { const parts = list.split(","); return parts[i % parts.length].trim(); };
+const runsOf = (s) => (s.animationName === "none" ? [] : s.animationName.split(",").map((name, i) => ({ name: name.trim(), ms: seconds(nth(s.animationDuration, i)), count: nth(s.animationIterationCount, i), paused: nth(s.animationPlayState, i) === "paused" })).filter((run) => run.name !== "none" && run.ms > 0));
+const MOVES = /^(transform|translate|scale|rotate)$/;
+const moves = (a) => a.playState === "running" && Boolean(a.effect?.getKeyframes) && a.effect.getKeyframes().some((f) => Object.keys(f).some((k) => MOVES.test(k)));
+const onward = (el) => el.getAnimations().filter((a) => a instanceof CSSAnimation && !declared.has("animations " + a.animationName) && moves(a)).map((a) => a.effect.getTiming()).filter((t) => t.duration * t.iterations > MO.max_ms);
+const stillRuns = (el) => [...runsOf(getComputedStyle(el)).filter(({ name, ms, count, paused }) => !paused && declared.has("animations " + name) && (count === "infinite" || ms > MO.max_ms)), ...onward(el).map((t) => ({ ms: t.duration }))].map(({ ms }) => ({ rule: "motion-limits", at: gist(el), why: "reduced-motion", ms }));
+const probeStart = performance.now();
+const reduced = { scheme: matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light",
+  runs: () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(() => done(JSON.stringify([...document.querySelectorAll("*")].filter((el) => (shown(el) || (info.has(el) && el.checkVisibility({ visibilityProperty: true }))) && !frameBox(el) && !inBusy(el)).flatMap(stillRuns))))))),
+  end: () => new Promise((done) => {
+    busyNow().forEach((a) => a.finish());
+    requestAnimationFrame(() => setTimeout(() => { (window.__heProbes ||= []).push([probeStart, performance.now()]); done(); }));
+  }) };
+window.__heReduced = null;
+const inline = (n) => [n.style.transform, n.style.translate, n.style.rotate, n.style.scale].join("|");
+const placed = els.filter((n) => !frameBox(n) && !inBusy(n) && n.style && inline(n) !== "|||");
+const driven = document.getAnimations().some((a) => !(a instanceof CSSAnimation || a instanceof CSSTransition) && moves(a) && a.effect.target && !inBusy(a.effect.target));
+window.__heMotionNote = () => new Promise((done) => {
+  if (driven || !placed.length) { done(driven ? { script_motion: true } : {}); return; }
+  const was = placed.map(inline);
+  setTimeout(() => done(placed.some((n, i) => inline(n) !== was[i]) ? { script_motion: true } : {}), 100);
+});
 for (const el of els) {
   if (frameBox(el)) continue;
   const s = info.get(el).s;
-  if (s.animationName !== "none") {
-    const durations = s.animationDuration.split(",").map((d) => seconds(d.trim()));
-    const counts = s.animationIterationCount.split(",").map((c) => c.trim());
-    const busy = !!el.closest("[role=status],[role=progressbar],[aria-busy=true]");
-    s.animationName.split(",").forEach((name, i) => {
-      const ms = durations[i % durations.length];
-      if (name.trim() === "none" || !(ms > 0)) return;
-      moves = true;
-      for (const property of animProps(el, name.trim())) layoutMove(el, property, ms, "[role=progressbar],progress");
-      if (busy) return;
-      if (counts[i % counts.length] === "infinite") report({ rule: "motion-limits", at: gist(el), why: "endless" });
-      else if (ms > MO.max_ms) report({ rule: "motion-limits", at: gist(el), why: "duration", ms });
-    });
+  if (s.animationName !== "none" && !inBusy(el) && onward(el).length) window.__heReduced = reduced;
+  for (const { name, ms, count } of runsOf(s)) {
+    const props = [...animProps(el, name)];
+    motions.add(`animation ${name} ${ms} ${count} ${[...props].sort().join(",")}`);
+    for (const property of props) layoutMove(el, property, ms, "[role=progressbar],progress");
+    if (inBusy(el)) continue;
+    const yes = props.length && !props.some((p) => FLOW.test(p)) ? approval("animations", name) : undefined;
+    if (yes) window.__heReduced = reduced;
+    if (count === "infinite" && !(yes && yes[1])) report(markSpot(el, { rule: "motion-limits", at: gist(el), why: "endless", ...(yes && { limit_ms: yes[0] }), ...(bone(el, name) && SKELETON_FIX) }));
+    else judgeTime(el, yes && !yes[1] ? ms * Math.max(1, count) : ms, yes);
   }
   if (s.transitionDuration === "0s") continue;
   const props = s.transitionProperty.split(",").map((p) => p.trim());
@@ -86,16 +123,16 @@ for (const el of els) {
     const ms = durations[i % durations.length];
     if (!ms) return;
     const timing = timings[i % timings.length];
-    moves = true;
-    if (property === "all") report({ rule: "motion-limits", at: gist(el), why: "all", ms });
+    motions.add(`transition ${property} ${ms}`);
+    if (property === "all") report(markSpot(el, { rule: "motion-limits", at: gist(el), why: "all", ms }));
     layoutMove(el, property, ms, "[role=progressbar]");
-    if (ms > MO.max_ms) report({ rule: "motion-limits", at: gist(el), why: "duration", ms });
-    if (timing === "ease-in" && (el.matches(ENTERS) || s.position === "fixed")) report({ rule: "motion-limits", at: gist(el), why: "ease-in", ms });
+    judgeTime(el, ms, approval("transitions", property));
+    if (timing === "ease-in" && (el.matches(ENTERS) || s.position === "fixed")) report(markSpot(el, { rule: "motion-limits", at: gist(el), why: "ease-in", ms }));
   });
 }
 const guarded = (rules) => [...rules].some((r) => (r.media && /prefers-reduced-motion/.test(r.media.mediaText)) || (r.cssRules && guarded(r.cssRules)));
 const guard = [...document.styleSheets].some((sheet) => { try { return guarded(sheet.cssRules); } catch (e) { return false; } });
-if (moves && !guard) report({ rule: "motion-guard" });
+if (motions.size && !guard) report({ rule: "motion-guard" });
 const ENTRY = /^(opacity|transform|translate|scale|rotate|all)$/;
 const fixedCB = (s) => s.transform !== "none" || (s.translate && s.translate !== "none") || (s.scale && s.scale !== "none") || (s.rotate && s.rotate !== "none") || s.filter !== "none" || s.perspective !== "none" || (s.backdropFilter && s.backdropFilter !== "none") || s.contentVisibility === "auto" || CB_CONTAIN.test(s.contain || "") || CB_WILL.test(s.willChange || "");
 const absCB = (s) => s.position !== "static" || fixedCB(s);
@@ -215,4 +252,47 @@ if (area && right - left >= MO.min_region_px && bottom - top >= MO.min_region_px
 
 def motion_script() -> str:
     """The motion rules and the empty share of a page, after the shared element pass."""
-    return MOTION_JS.replace("MOTION_JSON", json.dumps(MOTION_LIMITS))
+    limits = MOTION_LIMITS | {"layout": LAYOUT, "flow": FLOW.pattern}
+    return MOTION_JS.replace("MOTION_JSON", json.dumps(limits))
+
+
+def approved_motion(group: object) -> dict[str, list[float]]:
+    """The `approved-motion` group of DESIGN.md: each name with its longest approved time in ms, then 1 when it may be endless. A part that the check cannot hold is an error, so that no declaration passes unread."""
+    approved: dict[str, list[float]] = {}
+    kinds = group if isinstance(group, dict) and group else {"": 0}
+    for kind, members in kinds.items():
+        if kind not in ("animations", "transitions") or not isinstance(members, dict):
+            raise ValueError(
+                "DESIGN.md approved-motion holds only `animations` and `transitions`, each with `name: duration` lines"
+            )
+        for name, value in members.items():
+            word = name.lower() if isinstance(name, str) else ""
+            hit = TIME.fullmatch(str(value))
+            barred = kind == "transitions" and (FLOW.match(word) or (hit and hit[3]))
+            if barred or not hit or not NAME.fullmatch(word):
+                raise ValueError(
+                    f"DESIGN.md approved-motion.{kind}.{name}: {value} is not clear. Name one @keyframes rule, or one CSS property that moves no layout, never `all` or a wildcard. "
+                    'Give its longest approved time as "1400ms" or "1.4s"; only an animation can add ` endless`'
+                )
+            longest = float(hit[1]) * (1000 if hit[2] == "s" else 1)
+            approved[f"{kind} {name}"] = [longest, float(bool(hit[3]))]
+    return approved
+
+
+def reduced_findings(
+    tool: str, folder: Path, session: str, scheme: str | None
+) -> list[dict[str, object]]:
+    """The animations that still run when the browser asks for reduced motion: declared ones, and each other one that moves. `scheme` is the page's colour scheme when it holds such an animation, else empty. The page then gets its own setting back, with its restarted movement at the end."""
+    from browser import require, run_tool
+
+    def step(*arguments: str) -> str:
+        return require(run_tool(tool, folder, session, *arguments))
+
+    if not scheme:
+        return []
+    try:
+        step("set", "media", scheme, "reduced-motion")
+        return json.loads(json.loads(step("eval", "window.__heReduced.runs()")))
+    finally:
+        step("set", "media", scheme)
+        step("eval", "window.__heReduced.end()")

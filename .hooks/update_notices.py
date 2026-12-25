@@ -2,15 +2,21 @@
 
 from __future__ import annotations
 
+import shlex
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from update_runner import (
     LOG_FILE,
+    NO_NEWER,
     UPDATE_BRANCH,
     UPDATE_COMMAND,
+    UPDATE_REF,
     UpdateNeeded,
+    installed_revision,
     last_result,
+    revision_at,
+    update_base,
     update_running,
 )
 
@@ -20,12 +26,122 @@ if TYPE_CHECKING:
     import debt
     from gate_config import Gate
 
-UNFINISHED = (
-    f"Hard Eng update branch {UPDATE_BRANCH} holds unfinished work; finish it with "
-    f"`{UPDATE_COMMAND}`, or commit any edits in its worktree, keep it on its own branch "
-    f"with `git branch <name> {UPDATE_BRANCH}`, "
-    "then run `python3 .hooks/hard-eng.py update`, before a newer update is prepared."
+OTHER_CODE = (
+    f"The push of {UPDATE_BRANCH} failed. The pre-push hook {{hook}} is a link to the "
+    "Hard Eng code in {checkout}. That code is release {held}, and this push is release "
+    "{pushed}. So a failed check above is no result for the pushed release: do not fix "
+    "it yet. First delete the link: `rm {hook}`. Then run setup again in the root folder "
+    "of this project, which installs the hook as a file: `{setup}`. Then run "
+    f"`{UPDATE_COMMAND}` again."
 )
+
+
+def fix_steps(root: Path, repair: bool | None = None) -> str:
+    """What to do about a failed check of the update branch."""
+    from debt import base_record, repair_counts
+    from debt_change import own_record
+    from gate_config import BASE_FIRST, DEBT_FILE
+
+    base = update_base(root)
+    tip = f"origin/{base}"
+    if repair is None:
+        release = revision_at(root, f"origin/{UPDATE_BRANCH}")
+        repair = release is not None and release == revision_at(root, tip)
+    if repair:
+        from forge import request_word
+        from update_checkout import holds_alone
+
+        counted, alone = repair_counts(root, tip), holds_alone(root, tip)
+        return repair_fix_steps(base, request_word(root), counted, alone)
+    again = f"After it merges, run `{UPDATE_COMMAND}` again."
+    if base_record(root, tip) is None:
+        return (
+            f"{base} holds no {DEBT_FILE} yet, so the first record refuses most fixes beside "
+            f"the update (only `environments/*.json` fixes for HE-ENV-CONFIG and their plan may "
+            f"be committed on {UPDATE_BRANCH}): fix other checks on {base}, in a separate pull "
+            f"request. {BASE_FIRST} {again}"
+        )
+    if own_record(root, tip) is None:
+        return f"Fix its checks on {base}, in a separate pull request. {BASE_FIRST} {again}"
+    where, unavailable = update_place(root)
+    return unavailable or counted_fix_steps(base, where)
+
+
+def counted_fix_steps(base: str, where: str) -> str:
+    """The record of the base can hold lines that are fixed there already, so only the refusal of the debt rule names a count."""
+    from debt import ADOPT
+    from gate_config import DEBT_FILE
+
+    return (
+        f"Fix its checks on branch {UPDATE_BRANCH} only with clean non-schema `environments/*.json` fixes for "
+        f"HE-ENV-CONFIG and their plan, which stay uncounted in {DEBT_FILE}: commit them {where}, "
+        f"then run `{UPDATE_COMMAND}` from that worktree to push them. Fix other checks on {base} first, "
+        f"in a separate pull request. In that pull request, also run {ADOPT} and commit its changes. "
+        f"If HE-DEBT-SHRINK-ONLY still refuses that pull request, do the step that the refusal names. "
+        f"After the pull request merges, run `{UPDATE_COMMAND}` again."
+    )
+
+
+def update_place(root: Path) -> tuple[str, str | None]:
+    """Where the update branch takes a commit, else why its worktree cannot."""
+    from update_pr import publishing_checkout
+
+    existing, unavailable = publishing_checkout(root)
+    if existing is not None:
+        return f"in {existing}", unavailable
+    return own_worktree(root), unavailable
+
+
+def own_worktree(root: Path) -> str:
+    folder = root.parent / f"{root.name}-hard-eng-update"
+    return f"in its own worktree (`git worktree add {folder} {UPDATE_BRANCH}`)"
+
+
+def repair_fix_steps(base: str, request: str, counted: bool, alone: bool) -> str:
+    """A repair brings no other release, so the debt rule judges it with any fix beside it as ordinary work; the fix goes on the base, and setup builds the repair there again. Setup keeps a branch that `alone` holds commits of a person, so that branch gets another name first."""
+    from debt import ADOPT
+    from hook_chain import SETUP_COMMAND
+
+    adopt = f"Then run {ADOPT} on that branch and commit what it changes. "
+    refused = f"If HE-DEBT-SHRINK-ONLY fails on that {request}, do the step that its message names. "
+    rename = (
+        f"rename {UPDATE_BRANCH}, because it also holds commits that are not part of the repair; "
+        f"they stay on the new name: `git branch -m {UPDATE_BRANCH} <name>`. Then "
+    )
+    return (
+        f"{UPDATE_BRANCH} holds a repair of the Hard Eng install. Do not commit the fix there: make "
+        f"a new branch from {base} and fix the failing checks on it. {adopt if counted else ''}Open a "
+        f"{request} into {base}. {refused if counted else ''}After that {request} merges, "
+        f"{rename if alone else ''}run setup again in the root folder of this project: "
+        f'`{SETUP_COMMAND}`. If setup prints "ready on {UPDATE_BRANCH}", run `{UPDATE_COMMAND}` '
+        'again. If setup prints "Installed files are not committed", this project refused the commit '
+        f"of the repair: remove the cause that the brackets name, with a {request} into {base} when a "
+        "tracked file holds it. Do not commit the files yourself: the repair is not in this folder. Then run setup again. If setup prints "
+        f'"{NO_NEWER}" and not "Installed files are not committed", no repair is needed: close the '
+        f"{request} of {UPDATE_BRANCH} if one is open. In each other case, do the step that setup "
+        "names, then run setup again."
+    )
+
+
+def other_code_note(root: Path, hook: Path | None) -> str:
+    """The text for a push that `hook` refused, when the hook is the linked form of the Hard Eng launcher and starts the code of a checkout with another release than the pushed one; empty else. A launcher file starts the code of the pushed checkout, and a project's own hook is not judged here."""
+    from hook_chain import SETUP_COMMAND
+    from hook_launchers import is_own
+
+    if hook is None or not hook.is_symlink():
+        return ""
+    checkout = hook.resolve().parent.parent
+    held = installed_revision(checkout) if is_own(checkout, hook) else None
+    pushed = revision_at(root, UPDATE_REF)
+    if not isinstance(held, str) or not pushed or held == pushed:
+        return ""
+    return OTHER_CODE.format(
+        hook=shlex.quote(str(hook)),
+        checkout=checkout,
+        held=held[:12],
+        pushed=pushed[:12],
+        setup=SETUP_COMMAND,
+    )
 
 
 def _git_changed_paths(root: Path, tip: str, head: str) -> set[str] | None:
@@ -151,7 +267,8 @@ def _commit_zero_valid(
     subject: str, files: set[str], rev_base: str, rev_update: str
 ) -> bool:
     from gate_config import SOURCE_FILE
-    from update_runner import REPAIR_SUBJECT, UPDATE_SUBJECT
+    from project_files import UPDATE_SUBJECT
+    from update_runner import REPAIR_SUBJECT
 
     if rev_update != rev_base:
         return SOURCE_FILE in files and subject.startswith(UPDATE_SUBJECT)
@@ -438,15 +555,33 @@ def _verified_update_tree(
         return rev_base, rev_update, required, sharded
 
 
+def github_task(root: Path, repository: str, task: str, base: str) -> bool:
+    """Whether the PR at `task` brings work of its own from a branch of this repository into `base`."""
+    import json
+
+    from shipping import _pr_url, gh
+
+    owner, name, number = _pr_url(task)
+    if f"{owner}/{name}".lower() != repository:
+        return False
+    fields = "baseRefName,headRefName,isCrossRepository"
+    viewed = json.loads(
+        gh(root, "pr", "view", str(number), "-R", repository, "--json", fields)
+    )
+    return (
+        isinstance(viewed, dict)
+        and viewed.get("baseRefName") == base
+        and viewed.get("headRefName") != UPDATE_BRANCH
+        and viewed.get("isCrossRepository") is False
+    )
+
+
 def _github_blocked_pr(root: Path, task: str, base: str) -> tuple[str, str, str] | None:
     import json
 
-    from shipping import _pr_url, _sha, gh, git, origin_repository
+    from shipping import _sha, gh, git, origin_repository
 
     repository = origin_repository(git(root, "remote", "get-url", "origin").strip())
-    task_owner, task_repo, task_number = _pr_url(task)
-    if f"{task_owner}/{task_repo}".lower() != repository:
-        return None
     rows = json.loads(
         gh(
             root,
@@ -476,24 +611,7 @@ def _github_blocked_pr(root: Path, task: str, base: str) -> tuple[str, str, str]
     )
     if pull is None or not isinstance(url := pull.get("url"), str) or not url:
         return None
-    viewed = json.loads(
-        gh(
-            root,
-            "pr",
-            "view",
-            str(task_number),
-            "-R",
-            repository,
-            "--json",
-            "baseRefName,headRefName,isCrossRepository",
-        )
-    )
-    if (
-        not isinstance(viewed, dict)
-        or viewed.get("baseRefName") != base
-        or viewed.get("headRefName") == UPDATE_BRANCH
-        or viewed.get("isCrossRepository") is not False
-    ):
+    if not github_task(root, repository, task, base):
         return None
     return url, repository, _sha(pull.get("headRefOid"), "update PR head")
 
@@ -531,7 +649,7 @@ def _suite_matches_pr(prs: object, pr_number: int) -> bool:
 
 
 def _github_head_suites(
-    root: Path, repository: str, head: str, pr_number: int
+    root: Path, repository: str, head: str, pr_number: int, source: str
 ) -> dict[int, tuple[int, str, str]]:
     from shipping import _api_items
 
@@ -563,7 +681,7 @@ def _github_head_suites(
             "pull_request",
             "pull_request_target",
         } or _suite_matches_pr(run.get("pull_requests"), pr_number)
-        if event in applicable_events and branch == UPDATE_BRANCH and pr_ok:
+        if event in applicable_events and branch == source and pr_ok:
             applicable[suite_id] = (wf_id, event, branch)
     return applicable
 
@@ -606,14 +724,19 @@ def _required_github_checks_ok(
     )
 
 
-def _github_update_failed_checks(
-    root: Path, repository: str, head: str, required: list[str], pr_number: int
+def github_failed_checks(
+    root: Path,
+    repository: str,
+    head: str,
+    required: list[str],
+    pr_number: int,
+    source: str = UPDATE_BRANCH,
 ) -> set[str] | None:
     from gate_config import JsonValue
     from shipping import _api_items, _check_revision, newest_run
     from update_pr import FAILED, SKIPPED
 
-    applicable = _github_head_suites(root, repository, head, pr_number)
+    applicable = _github_head_suites(root, repository, head, pr_number, source)
     endpoint = f"repos/{repository}/commits/{head}/check-runs?per_page=100&filter=all"
     listed = _api_items(root, endpoint, "check_runs", "update checks")
     grouped: dict[tuple[str, tuple[int, str, str]], list[dict[str, JsonValue]]] = {}
@@ -776,7 +899,7 @@ def _base_blocked_detail(root: Path, task: str) -> tuple[str, str, str] | None:
             if verified is None:
                 return None
             rev_base, rev_update, required, _ = verified
-            failed = _github_update_failed_checks(
+            failed = github_failed_checks(
                 root, repository, head, required, _pr_url(url)[2]
             )
             if not failed:
@@ -794,14 +917,9 @@ def base_blocked(root: Path, task: str) -> tuple[str, str] | None:
     return (detail[0], detail[1]) if detail is not None else None
 
 
-def base_first_note(root: Path, revision: str, task: str) -> str | None:
-    """Ship goes on for the task PR/MR at `task` when it targets the update base and a failing verified update needs a base repair first."""
-    if update_running(root):
-        return None
-    if (blocked := _base_blocked_detail(root, task)) is None:
-        return None
-    url, base, reason = blocked
-    follow = (
+def after_merge_steps(base: str) -> str:
+    """What brings the open update onto `base` after another PR/MR merged there first."""
+    return (
         f"After it merges, run `{UPDATE_COMMAND}`. "
         f"If `{UPDATE_BRANCH}` or `origin/{UPDATE_BRANCH}` stays behind `origin/{base}` "
         f"with cleanup or debt-record commits, save each tip locally first "
@@ -817,6 +935,16 @@ def base_first_note(root: Path, revision: str, task: str) -> str | None:
         f"`git push --force-with-lease={UPDATE_BRANCH}:$(git rev-parse <remote-backup>) origin --delete {UPDATE_BRANCH}` "
         f"and run `{UPDATE_COMMAND}` again."
     )
+
+
+def base_first_note(root: Path, revision: str, task: str) -> str | None:
+    """Ship goes on for the task PR/MR at `task` when it targets the update base and a failing verified update needs a base repair first."""
+    if update_running(root):
+        return None
+    if (blocked := _base_blocked_detail(root, task)) is None:
+        return None
+    url, base, reason = blocked
+    follow = after_merge_steps(base)
     if reason == "base":
         return (
             f"Hard Eng: newer verified revision {revision} came before this PR opened, but the update "
