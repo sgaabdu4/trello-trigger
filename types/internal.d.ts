@@ -1,17 +1,10 @@
-import type http from 'node:http';
-import type {
-  createCfAccessVerifier,
-  createRateLimiter,
-} from '../src/auth.mjs';
-import type {
-  copyProjectLogo,
-  discoverBoards,
-  saveTargetsFile,
-} from '../src/discover.mjs';
-import type { createNotifier } from '../src/notify.mjs';
-import type { createOtpManager } from '../src/otp.mjs';
-import type { createCoordinatorManager } from '../src/state.mjs';
-import type { createT3Client } from '../src/t3.mjs';
+import type http from "node:http";
+import type { createCfAccessVerifier, createRateLimiter } from "../src/auth.mjs";
+import type { copyProjectLogo, discoverBoards, saveTargetsFile } from "../src/discover.mjs";
+import type { createNotifier } from "../src/notify.mjs";
+import type { createOtpManager } from "../src/otp.mjs";
+import type { createCoordinatorManager } from "../src/state.mjs";
+import type { createT3Client } from "../src/t3.mjs";
 
 export interface ErrorLogger {
   error: (...args: unknown[]) => void;
@@ -55,12 +48,12 @@ export interface T3ClientOptions {
   execFileImpl?: (
     file: string,
     args: string[],
-    options?: Record<string, unknown>
+    options?: Record<string, unknown>,
   ) => Promise<{ stdout: string }>;
   readLeaseImpl?: (
     projectPath: string,
     everyMinutes: number,
-    nowMs?: number
+    nowMs?: number,
   ) => { live: boolean; runId: string | null; startedAt: string | null };
   timeoutMs?: number;
 }
@@ -87,7 +80,7 @@ export interface NotifierOptions {
   ownerName?: string;
   fetchImpl?: (
     url: string,
-    init?: RequestInit
+    init?: RequestInit,
   ) => Promise<{ ok: boolean; status: number; text: () => Promise<string> }>;
   smtpSendImpl?: (params: SmtpSendParams) => Promise<void>;
   logger?: ErrorLogger;
@@ -97,17 +90,14 @@ export type Notifier = ReturnType<typeof createNotifier>;
 
 export interface DiscoverBoardsOptions {
   scanDirs?: string[];
-  t3Client?: Partial<Pick<T3Client, 'listProjectThreads'>> | null;
+  t3Client?: Partial<Pick<T3Client, "listProjectThreads">> | null;
   existingTargets?: TargetEntry[];
 }
 
 export interface OtpManagerOptions {
   allowedEmails?: string[];
   notifier: {
-    sendOtp: (params: {
-      to: string;
-      code: string;
-    }) => Promise<{ sent: boolean; error?: string }>;
+    sendOtp: (params: { to: string; code: string }) => Promise<{ sent: boolean; error?: string }>;
   };
   ttlMs?: number;
   maxAttempts?: number;
@@ -121,16 +111,16 @@ export interface CfAccessVerifierOptions {
   allowedEmails?: string[];
   fetchImpl?: (
     url: string,
-    init?: RequestInit
-  ) => Promise<Pick<Response, 'ok' | 'status' | 'json'>>;
+    init?: RequestInit,
+  ) => Promise<Pick<Response, "ok" | "status" | "json">>;
   now?: () => number;
   cacheTtlMs?: number;
 }
 
 export interface CoordinatorManagerOptions {
   targets: TargetEntry[];
-  t3Client: Pick<T3Client, 'inspectTarget' | 'triggerTarget'>;
-  notifier: Pick<Notifier, 'notifyFinished'> & Partial<Notifier>;
+  t3Client: Pick<T3Client, "inspectTarget" | "triggerTarget">;
+  notifier: Pick<Notifier, "notifyFinished"> & Partial<Notifier>;
   ownerName?: string;
   pollActiveMs?: number;
   pollWatchedIdleMs?: number;
@@ -141,8 +131,7 @@ export interface CoordinatorManagerOptions {
   logger?: MinimalLogger;
 }
 
-export type RunPhase =
-  'idle' | 'starting' | 'checking' | 'working' | 'waiting_owner';
+export type RunPhase = "idle" | "starting" | "checking" | "working" | "waiting_owner";
 
 export interface RunState {
   target: TargetEntry;
@@ -244,12 +233,12 @@ export interface ServiceWorkerScope {
   skipWaiting: () => Promise<void>;
   clients: { claim: () => Promise<void> };
   addEventListener: (
-    type: 'install' | 'activate' | 'fetch',
+    type: "install" | "activate" | "fetch",
     listener: (event: {
       request: Request;
       waitUntil: (work: Promise<unknown>) => void;
       respondWith: (response: Promise<Response>) => void;
-    }) => void
+    }) => void,
   ) => void;
 }
 
@@ -292,11 +281,11 @@ export interface AppServerOptions {
   notifier: Notifier;
   publicDir: string;
   t3Client?:
-    | (Pick<T3Client, 'inspectTarget' | 'triggerTarget'> &
-        Partial<Pick<T3Client, 'listProjectThreads'>>)
+    | (Pick<T3Client, "inspectTarget" | "triggerTarget"> &
+        Partial<Pick<T3Client, "listProjectThreads">>)
     | null;
   discoverBoardsImpl?: (
-    options: DiscoverBoardsOptions & { existingTargets: TargetEntry[] }
+    options: DiscoverBoardsOptions & { existingTargets: TargetEntry[] },
   ) => ReturnType<typeof discoverBoards>;
   saveTargetsImpl?: typeof saveTargetsFile;
   copyLogoImpl?: typeof copyProjectLogo;
@@ -335,7 +324,7 @@ export interface RunRegisterOptions {
   args: RegisterArgs;
   rootDir?: string;
   env?: NodeJS.ProcessEnv;
-  t3ClientFactory?: (t3Bin: string) => Pick<T3Client, 'listProjectThreads'>;
+  t3ClientFactory?: (t3Bin: string) => Pick<T3Client, "listProjectThreads">;
   signalServer?: () => boolean;
 }
 
@@ -351,10 +340,7 @@ export interface MockElement {
     toggle: (c: string, force?: boolean) => void;
     contains: (c: string) => boolean;
   };
-  addEventListener: (
-    type: string,
-    fn: (event?: Record<string, unknown>) => unknown
-  ) => void;
+  addEventListener: (type: string, fn: (event?: Record<string, unknown>) => unknown) => void;
   trigger: (type: string, event?: Record<string, unknown>) => unknown;
   appendChild: () => void;
   remove: () => void;
@@ -413,25 +399,25 @@ export interface SetupArgs {
   logo?: string;
   every?: string;
   port?: string;
-  't3-bin'?: string;
-  'app-url'?: string;
-  'owner-name'?: string;
-  'allowed-emails'?: string;
-  'admin-emails'?: string;
-  'scan-dirs'?: string;
-  'email-to'?: string;
-  'email-from'?: string;
-  'resend-key-file'?: string;
-  'smtp-host'?: string;
-  'smtp-port'?: string;
-  'smtp-user'?: string;
-  'smtp-pass-file'?: string;
+  "t3-bin"?: string;
+  "app-url"?: string;
+  "owner-name"?: string;
+  "allowed-emails"?: string;
+  "admin-emails"?: string;
+  "scan-dirs"?: string;
+  "email-to"?: string;
+  "email-from"?: string;
+  "resend-key-file"?: string;
+  "smtp-host"?: string;
+  "smtp-port"?: string;
+  "smtp-user"?: string;
+  "smtp-pass-file"?: string;
 }
 
 export interface RunSetupOptions {
   args: SetupArgs;
   rootDir?: string;
   platform?: NodeJS.Platform;
-  t3ClientFactory?: (t3Bin: string) => Pick<T3Client, 'listProjectThreads'>;
+  t3ClientFactory?: (t3Bin: string) => Pick<T3Client, "listProjectThreads">;
   runServiceScript?: (scriptPath: string) => void;
 }

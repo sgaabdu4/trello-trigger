@@ -1,60 +1,60 @@
-import fs from 'node:fs';
-import path from 'node:path';
-import { validateTargets } from './config.mjs';
-import { asRecord } from './untrusted.mjs';
+import fs from "node:fs";
+import path from "node:path";
+import { validateTargets } from "./config.mjs";
+import { asRecord } from "./untrusted.mjs";
 
 const SKIP_DIRS = new Set([
-  'node_modules',
-  '.git',
-  '.t3',
-  '.next',
-  '.vinext',
-  '.wrangler',
-  '.cache',
-  'dist',
-  'build',
-  'coverage',
-  'vendor',
+  "node_modules",
+  ".git",
+  ".t3",
+  ".next",
+  ".vinext",
+  ".wrangler",
+  ".cache",
+  "dist",
+  "build",
+  "coverage",
+  "vendor",
 ]);
 
-const ALLOWED_LOGO_EXTS = new Set(['.svg', '.png', '.webp']);
+const ALLOWED_LOGO_EXTS = new Set([".svg", ".png", ".webp"]);
 const MAX_LOGO_BYTES = 512 * 1024;
 
 const LOGO_CANDIDATES = [
-  'public/logo.svg',
-  'public/logo.png',
-  'public/favicon.svg',
-  'public/icon.svg',
-  'public/icon-192.png',
-  'public/favicon.png',
-  'assets/logo.svg',
-  'assets/logo.png',
-  'src/app/icon.svg',
-  'src/app/icon.png',
-  'app/icon.svg',
-  'app/icon.png',
-  'web/favicon.png',
+  "public/logo.svg",
+  "public/logo.png",
+  "public/favicon.svg",
+  "public/icon.svg",
+  "public/icon-192.png",
+  "public/favicon.png",
+  "assets/logo.svg",
+  "assets/logo.png",
+  "src/app/icon.svg",
+  "src/app/icon.png",
+  "app/icon.svg",
+  "app/icon.png",
+  "web/favicon.png",
 ];
 
 /** @param {unknown} raw */
 export function slugifyProjectId(raw) {
-  const slug = String(raw || '')
+  const slug = String(raw || "")
     .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .replace(/-platform$|-monorepo$|-app$|-web$/, '')
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .replace(/-platform$|-monorepo$|-app$|-web$/, "")
     .slice(0, 36);
-  return /^[a-z0-9][a-z0-9_-]{0,39}$/.test(slug) ? slug : 'project';
+  return /^[a-z0-9][a-z0-9_-]{0,39}$/.test(slug) ? slug : "project";
 }
 
 /** @param {unknown} dirName */
 export function formatDisplayName(dirName) {
-  return String(dirName || 'Project')
-    .replace(/[-_](platform|monorepo|app|web)$/i, '')
+  return String(dirName || "Project")
+    .replace(/[-_](platform|monorepo|app|web)$/i, "")
     .split(/[-_\s]+/)
     .filter(Boolean)
     .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
-    .join(' ');
+    .join(" ");
 }
 
 /** @param {string} projectPath */
@@ -73,7 +73,7 @@ export function findProjectLogo(projectPath) {
   }
   for (const entry of entries) {
     if (!entry.isDirectory() || entry.isSymbolicLink()) continue;
-    if (SKIP_DIRS.has(entry.name) || entry.name.startsWith('.')) continue;
+    if (SKIP_DIRS.has(entry.name) || entry.name.startsWith(".")) continue;
     for (const rel of LOGO_CANDIDATES.slice(0, 6)) {
       const full = path.join(projectPath, entry.name, rel);
       if (isValidLogoFile(full)) return full;
@@ -103,7 +103,7 @@ export function copyProjectLogo({ logoSourcePath, targetId, publicDir }) {
     throw new Error(`Invalid target id "${targetId}" for logo copy.`);
   }
   const ext = path.extname(logoSourcePath).toLowerCase();
-  const logosDir = path.join(publicDir, 'logos');
+  const logosDir = path.join(publicDir, "logos");
   fs.mkdirSync(logosDir, { recursive: true });
   const destName = `${targetId}${ext}`;
   const destPath = path.join(logosDir, destName);
@@ -115,31 +115,24 @@ export function copyProjectLogo({ logoSourcePath, targetId, publicDir }) {
 export function pickCoordinatorThread(threads) {
   if (!Array.isArray(threads)) return null;
   const active = threads.filter((t) => t && !t.archived && !t.parentThreadId);
-  const byTitle = active.find((t) =>
-    /coordinator/i.test(String(t.title || ''))
-  );
+  const byTitle = active.find((t) => /coordinator/i.test(String(t.title || "")));
   return byTitle || active[0] || null;
 }
 
 /** @param {string} projectPath */
 export function readTrelloConfig(projectPath) {
-  const file = path.join(projectPath, 'trello.json');
+  const file = path.join(projectPath, "trello.json");
   if (!fs.existsSync(file)) return null;
   try {
-    const data = asRecord(JSON.parse(fs.readFileSync(file, 'utf8')));
-    const board = String(data.board || '').trim();
+    const data = asRecord(JSON.parse(fs.readFileSync(file, "utf8")));
+    const board = String(data.board || "").trim();
     if (!board) return null;
     const parsed = new URL(board);
-    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:')
-      return null;
-    const everyMinutes = Number.parseInt(
-      String(asRecord(data.timing).everyMinutes ?? 58),
-      10
-    );
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return null;
+    const everyMinutes = Number.parseInt(String(asRecord(data.timing).everyMinutes ?? 58), 10);
     return {
       trelloUrl: parsed.toString(),
-      everyMinutes:
-        Number.isFinite(everyMinutes) && everyMinutes > 0 ? everyMinutes : 58,
+      everyMinutes: Number.isFinite(everyMinutes) && everyMinutes > 0 ? everyMinutes : 58,
     };
   } catch {
     return null;
@@ -160,14 +153,14 @@ function collectTrelloRepos(scanDirs, maxDepth = 2) {
     } catch {
       return;
     }
-    if (entries.some((e) => e.isFile() && e.name === 'trello.json')) {
+    if (entries.some((e) => e.isFile() && e.name === "trello.json")) {
       found.add(path.resolve(dir));
       return;
     }
     if (depth === maxDepth) return;
     for (const entry of entries) {
       if (!entry.isDirectory() || entry.isSymbolicLink()) continue;
-      if (SKIP_DIRS.has(entry.name) || entry.name.startsWith('.')) continue;
+      if (SKIP_DIRS.has(entry.name) || entry.name.startsWith(".")) continue;
       walk(path.join(dir, entry.name), depth + 1);
     }
   }
@@ -181,14 +174,8 @@ function collectTrelloRepos(scanDirs, maxDepth = 2) {
 }
 
 /** @param {import('../types/internal.d.ts').DiscoverBoardsOptions} [options] */
-export async function discoverBoards({
-  scanDirs = [],
-  t3Client,
-  existingTargets = [],
-} = {}) {
-  const byPath = new Map(
-    existingTargets.map((t) => [path.resolve(t.projectPath), t])
-  );
+export async function discoverBoards({ scanDirs = [], t3Client, existingTargets = [] } = {}) {
+  const byPath = new Map(existingTargets.map((t) => [path.resolve(t.projectPath), t]));
   const byId = new Map(existingTargets.map((t) => [t.id, t]));
   const repoPaths = new Set(collectTrelloRepos(scanDirs));
   for (const t of existingTargets) {
@@ -206,17 +193,16 @@ export async function discoverBoards({
     const dirName = path.basename(projectPath);
     let id = existing ? existing.id : slugifyProjectId(dirName);
     if (!existing && byId.has(id)) {
-      id = slugifyProjectId(dirName.replace(/[^a-z0-9]+/gi, '-'));
+      id = slugifyProjectId(dirName.replace(/[^a-z0-9]+/gi, "-"));
     }
 
     let threadId = existing?.threadId || null;
     let threadTitle = null;
-    if (typeof t3Client?.listProjectThreads === 'function') {
+    if (typeof t3Client?.listProjectThreads === "function") {
       const threads = await t3Client.listProjectThreads(projectPath);
       if (existing) {
         const matched = threads.find(
-          (/** @type {{ threadId?: string }} */ t) =>
-            t.threadId === existing.threadId
+          (/** @type {{ threadId?: string }} */ t) => t.threadId === existing.threadId,
         );
         threadTitle = matched?.title || null;
       } else {
@@ -230,7 +216,7 @@ export async function discoverBoards({
     results.push({
       id,
       name: existing?.name || formatDisplayName(dirName),
-      trelloUrl: existing?.trelloUrl || trello?.trelloUrl || '',
+      trelloUrl: existing?.trelloUrl || trello?.trelloUrl || "",
       projectPath,
       threadId,
       threadTitle,
@@ -253,8 +239,7 @@ export function saveTargetsFile(targetsFile, targets) {
       id: t.id,
       name: t.name,
       ...(t.logoUrl ? { logoUrl: t.logoUrl } : {}),
-      description:
-        t.description || `Check the ${t.name} Trello board for updates.`,
+      description: t.description || `Check the ${t.name} Trello board for updates.`,
       trelloUrl: t.trelloUrl,
       projectPath: t.projectPath,
       threadId: t.threadId,

@@ -3,22 +3,22 @@
 
 /** @param {typeof self} scope @returns {scope is ServiceWorkerScope & typeof self} */
 function isServiceWorker(scope) {
-  return 'skipWaiting' in scope && 'clients' in scope;
+  return "skipWaiting" in scope && "clients" in scope;
 }
 
 /** @param {ServiceWorkerScope} worker */
 function passThrough(worker) {
-  worker.addEventListener('install', () => {
+  worker.addEventListener("install", () => {
     worker.skipWaiting();
   });
 
-  worker.addEventListener('activate', (event) => {
+  worker.addEventListener("activate", (event) => {
     event.waitUntil(worker.clients.claim());
   });
 
-  worker.addEventListener('fetch', (event) => {
+  worker.addEventListener("fetch", (event) => {
     const url = new URL(event.request.url);
-    if (url.pathname.startsWith('/api/') || event.request.method !== 'GET') {
+    if (url.pathname.startsWith("/api/") || event.request.method !== "GET") {
       return;
     }
     event.respondWith(fetch(event.request));

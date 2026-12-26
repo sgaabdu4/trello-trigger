@@ -9,7 +9,6 @@ worker/wrangler.jsonc
 *.log
 .DS_Store
 node_modules/
-.git/
 __pycache__/
 .hard-eng/
 .claude/worktrees/

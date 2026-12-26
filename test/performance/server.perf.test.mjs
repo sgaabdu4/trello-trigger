@@ -1,16 +1,16 @@
-import assert from 'node:assert/strict';
-import path from 'node:path';
-import test from 'node:test';
-import { fileURLToPath } from 'node:url';
-import { DEFAULT_MANUAL_PROMPT } from '../../src/config.mjs';
-import { createNotifier } from '../../src/notify.mjs';
-import { createAppServer } from '../../src/server.mjs';
-import { createCoordinatorManager } from '../../src/state.mjs';
-import { asRecord } from '../../src/untrusted.mjs';
-import { idsIn } from '../helpers.mjs';
+import assert from "node:assert/strict";
+import path from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+import { DEFAULT_MANUAL_PROMPT } from "../../src/config.mjs";
+import { createNotifier } from "../../src/notify.mjs";
+import { createAppServer } from "../../src/server.mjs";
+import { createCoordinatorManager } from "../../src/state.mjs";
+import { asRecord } from "../../src/untrusted.mjs";
+import { idsIn } from "../helpers.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const publicDir = path.resolve(__dirname, '..', '..', 'public');
+const publicDir = path.resolve(__dirname, "..", "..", "public");
 
 /** @param {number[]} values */
 function percentile95(values) {
@@ -18,15 +18,15 @@ function percentile95(values) {
   return sorted[Math.floor(sorted.length * 0.95) - 1] ?? 0;
 }
 
-test('SSR index and /api/status meet p95 latency budget under 50ms', async () => {
+test("SSR index and /api/status meet p95 latency budget under 50ms", async () => {
   const targets = [
     {
-      id: 'project-alpha',
-      name: 'Project Alpha',
-      description: 'Project Alpha board',
-      trelloUrl: 'https://trello.com/b/EXAMPLE1',
-      projectPath: '/tmp/project-alpha',
-      threadId: 'thread-alpha',
+      id: "project-alpha",
+      name: "Project Alpha",
+      description: "Project Alpha board",
+      trelloUrl: "https://trello.com/b/EXAMPLE1",
+      projectPath: "/tmp/project-alpha",
+      threadId: "thread-alpha",
       everyMinutes: 58,
       prompt: DEFAULT_MANUAL_PROMPT,
     },
@@ -34,9 +34,9 @@ test('SSR index and /api/status meet p95 latency budget under 50ms', async () =>
   const t3Client = {
     async inspectTarget() {
       return {
-        status: 'completed',
-        latestRunId: 'run-1',
-        updatedAt: '2026-12-20T18:00:00.000Z',
+        status: "completed",
+        latestRunId: "run-1",
+        updatedAt: "2026-12-20T18:00:00.000Z",
         threadRunning: false,
         pendingTaskCount: 0,
         watchedPrCount: 0,
@@ -50,13 +50,13 @@ test('SSR index and /api/status meet p95 latency budget under 50ms', async () =>
     async triggerTarget() {},
   };
   const config = {
-    targetsFile: '/tmp/perf-targets.json',
+    targetsFile: "/tmp/perf-targets.json",
     requireOriginToken: true,
-    originSharedSecret: 'perf-test-secret',
+    originSharedSecret: "perf-test-secret",
     requireCfAccess: false,
-    allowedEmails: ['owner@example.com'],
-    adminEmails: ['owner@example.com'],
-    ownerName: 'Alex',
+    allowedEmails: ["owner@example.com"],
+    adminEmails: ["owner@example.com"],
+    ownerName: "Alex",
     targets,
   };
   const notifier = createNotifier({ email: { enabled: false } });
@@ -75,15 +75,13 @@ test('SSR index and /api/status meet p95 latency budget under 50ms', async () =>
     logger: { info() {}, error() {} },
   });
 
-  await new Promise((resolve) =>
-    server.listen(0, '127.0.0.1', () => resolve(undefined))
-  );
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", () => resolve(undefined)));
   const address = server.address();
-  const port = typeof address === 'object' && address ? address.port : 0;
+  const port = typeof address === "object" && address ? address.port : 0;
   const baseUrl = `http://127.0.0.1:${port}`;
   const headers = {
-    'x-origin-token': 'perf-test-secret',
-    'x-authenticated-email': 'owner@example.com',
+    "x-origin-token": "perf-test-secret",
+    "x-authenticated-email": "owner@example.com",
   };
 
   try {
@@ -91,27 +89,22 @@ test('SSR index and /api/status meet p95 latency budget under 50ms', async () =>
     const primerRes = await fetch(`${baseUrl}/`, { headers });
     assert.equal(primerRes.status, 200);
     const primerHtml = await primerRes.text();
-    const tokensLinkMatch = primerHtml.match(
-      /href="(\/ui\/tokens\.css\?v=\d+)"/
-    );
-    assert.ok(tokensLinkMatch, 'Expected linked /ui/tokens.css stylesheet');
+    const tokensLinkMatch = primerHtml.match(/href="(\/ui\/tokens\.css\?v=\d+)"/);
+    assert.ok(tokensLinkMatch, "Expected linked /ui/tokens.css stylesheet");
     const tokensRes = await fetch(`${baseUrl}${tokensLinkMatch[1]}`, {
       headers,
     });
     assert.equal(tokensRes.status, 200);
-    assert.match(tokensRes.headers.get('content-type') || '', /text\/css/);
+    assert.match(tokensRes.headers.get("content-type") || "", /text\/css/);
     const tokensCss = await tokensRes.text();
     assert.match(tokensCss, /--bg:\s*#f8f7f4/i);
     assert.doesNotMatch(primerHtml, /"__BOOT_STATE__"/);
     const bootMatch = primerHtml.match(
-      /<script id="boot-state" type="application\/json">([^<]+)<\/script>/
+      /<script id="boot-state" type="application\/json">([^<]+)<\/script>/,
     );
-    assert.ok(
-      bootMatch,
-      'Expected embedded boot-state JSON script in SSR HTML'
-    );
+    assert.ok(bootMatch, "Expected embedded boot-state JSON script in SSR HTML");
     const bootData = asRecord(JSON.parse(bootMatch[1]));
-    assert.equal(idsIn(bootData.targets)[0], 'project-alpha');
+    assert.equal(idsIn(bootData.targets)[0], "project-alpha");
 
     const iterations = 40;
     /** @type {number[]} */
@@ -134,14 +127,8 @@ test('SSR index and /api/status meet p95 latency budget under 50ms', async () =>
 
     const indexP95 = percentile95(indexSamplesMs);
     const statusP95 = percentile95(statusSamplesMs);
-    assert.ok(
-      indexP95 < 50,
-      `Expected p95 SSR index < 50ms, got ${indexP95.toFixed(2)}ms`
-    );
-    assert.ok(
-      statusP95 < 50,
-      `Expected p95 /api/status < 50ms, got ${statusP95.toFixed(2)}ms`
-    );
+    assert.ok(indexP95 < 50, `Expected p95 SSR index < 50ms, got ${indexP95.toFixed(2)}ms`);
+    assert.ok(statusP95 < 50, `Expected p95 /api/status < 50ms, got ${statusP95.toFixed(2)}ms`);
   } finally {
     manager.stop();
     await new Promise((resolve) => server.close(() => resolve(undefined)));

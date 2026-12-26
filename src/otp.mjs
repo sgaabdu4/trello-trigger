@@ -1,9 +1,9 @@
-import crypto from 'node:crypto';
-import { createRateLimiter } from './auth.mjs';
+import crypto from "node:crypto";
+import { createRateLimiter } from "./auth.mjs";
 
 /** @param {string} salt @param {string} code */
 function hashCode(salt, code) {
-  return crypto.createHash('sha256').update(`${salt}:${code}`, 'utf8').digest();
+  return crypto.createHash("sha256").update(`${salt}:${code}`, "utf8").digest();
 }
 
 /** @param {import('../types/internal.d.ts').OtpManagerOptions} options */
@@ -16,7 +16,7 @@ export function createOtpManager({
   logger = console,
 }) {
   const allowedSet = new Set(
-    allowedEmails.map((e) => String(e).trim().toLowerCase()).filter(Boolean)
+    allowedEmails.map((e) => String(e).trim().toLowerCase()).filter(Boolean),
   );
   const challenges = new Map();
   const perEmailLimiter = createRateLimiter({
@@ -43,23 +43,23 @@ export function createOtpManager({
     /** @param {string} email */
     isAllowedEmail(email) {
       return allowedSet.has(
-        String(email || '')
+        String(email || "")
           .trim()
-          .toLowerCase()
+          .toLowerCase(),
       );
     },
 
     /** @param {string} rawEmail @param {string} [clientKey] */
-    async requestCode(rawEmail, clientKey = 'unknown') {
+    async requestCode(rawEmail, clientKey = "unknown") {
       pruneExpired();
-      const email = String(rawEmail || '')
+      const email = String(rawEmail || "")
         .trim()
         .toLowerCase();
       if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
         return {
           ok: false,
           statusCode: 400,
-          error: 'Please enter a valid email address.',
+          error: "Please enter a valid email address.",
         };
       }
 
@@ -86,8 +86,8 @@ export function createOtpManager({
         };
       }
 
-      const code = String(crypto.randomInt(0, 1_000_000)).padStart(6, '0');
-      const salt = crypto.randomBytes(16).toString('hex');
+      const code = String(crypto.randomInt(0, 1_000_000)).padStart(6, "0");
+      const salt = crypto.randomBytes(16).toString("hex");
       const digest = hashCode(salt, code);
 
       challenges.set(email, {
@@ -100,13 +100,11 @@ export function createOtpManager({
       const res = await notifier.sendOtp({ to: email, code });
       if (!res.sent) {
         challenges.delete(email);
-        logger.error(
-          `[otp] Failed to send OTP email: ${res.error || 'unknown'}`
-        );
+        logger.error(`[otp] Failed to send OTP email: ${res.error || "unknown"}`);
         return {
           ok: false,
           statusCode: 502,
-          error: 'Could not deliver sign-in email right now. Please try again.',
+          error: "Could not deliver sign-in email right now. Please try again.",
         };
       }
       logger.info(`[otp] Sent 6-digit login code for authorized user`);
@@ -116,12 +114,12 @@ export function createOtpManager({
     /** @param {string} rawEmail @param {string} rawCode */
     verifyCode(rawEmail, rawCode) {
       pruneExpired();
-      const email = String(rawEmail || '')
+      const email = String(rawEmail || "")
         .trim()
         .toLowerCase();
-      const code = String(rawCode || '').replace(/\s+/g, '');
+      const code = String(rawCode || "").replace(/\s+/g, "");
       if (!email || !/^\d{6}$/.test(code)) {
-        return { ok: false, error: 'Enter the 6-digit code from your email.' };
+        return { ok: false, error: "Enter the 6-digit code from your email." };
       }
 
       const entry = challenges.get(email);
@@ -129,7 +127,7 @@ export function createOtpManager({
         challenges.delete(email);
         return {
           ok: false,
-          error: 'That code is invalid or expired. Request a new one.',
+          error: "That code is invalid or expired. Request a new one.",
         };
       }
 
@@ -142,12 +140,12 @@ export function createOtpManager({
           challenges.delete(email);
           return {
             ok: false,
-            error: 'Too many incorrect attempts. Please request a new code.',
+            error: "Too many incorrect attempts. Please request a new code.",
           };
         }
         return {
           ok: false,
-          error: 'Incorrect code. Please check your email and try again.',
+          error: "Incorrect code. Please check your email and try again.",
         };
       }
 

@@ -5,9 +5,31 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"$(git rev-parse --show-toplevel)/.hooks/hard-eng.py\" session codex",
-            "timeout": 60,
-            "statusMessage": "Hard Eng: updating project setup"
+            "command": "\"$(git rev-parse --show-toplevel)/.he/hard-eng\" hook",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$(git rev-parse --show-toplevel)/.he/hard-eng\" hook",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$(git rev-parse --show-toplevel)/.he/hard-eng\" hook",
+            "timeout": 10
           }
         ]
       }
@@ -17,9 +39,20 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"$(git rev-parse --show-toplevel)/.hooks/hard-eng.py\" stop codex",
-            "timeout": 3600,
-            "statusMessage": "Hard Eng: verifying changes"
+            "command": "\"$(git rev-parse --show-toplevel)/.he/hard-eng\" hook",
+            "timeout": 40
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "mcp__.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$(git rev-parse --show-toplevel)/.he/hard-eng\" hook",
+            "timeout": 10
           }
         ]
       }

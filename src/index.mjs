@@ -1,13 +1,13 @@
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { isDirectExecution, loadConfig, loadTargetsFile } from './config.mjs';
-import { createNotifier } from './notify.mjs';
-import { createAppServer } from './server.mjs';
-import { createCoordinatorManager } from './state.mjs';
-import { createT3Client } from './t3.mjs';
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { isDirectExecution, loadConfig, loadTargetsFile } from "./config.mjs";
+import { createNotifier } from "./notify.mjs";
+import { createAppServer } from "./server.mjs";
+import { createCoordinatorManager } from "./state.mjs";
+import { createT3Client } from "./t3.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const defaultRootDir = path.resolve(__dirname, '..');
+const defaultRootDir = path.resolve(__dirname, "..");
 
 /** @param {import('../types/internal.d.ts').StartAppOptions} [options] */
 export function startApp({
@@ -18,7 +18,7 @@ export function startApp({
   registerSignals = true,
   logger = console,
 } = {}) {
-  const publicDir = path.join(rootDir, 'public');
+  const publicDir = path.join(rootDir, "public");
   const config = loadConfig({ rootDir, env });
   const t3Client = customT3Client || createT3Client({ t3Bin: config.t3Bin });
   const notifier = createNotifier({
@@ -57,7 +57,7 @@ export function startApp({
       manager.reloadTargets(freshTargets);
       config.targets = freshTargets;
       logger.log(
-        `[trello-trigger] Reloaded targets (${freshTargets.map((/** @type {{ id: string }} */ t) => t.id).join(', ') || 'none'})`
+        `[trello-trigger] Reloaded targets (${freshTargets.map((/** @type {{ id: string }} */ t) => t.id).join(", ") || "none"})`,
       );
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
@@ -65,34 +65,33 @@ export function startApp({
     }
   }
 
-  const listenPort = typeof port === 'number' ? port : config.port;
+  const listenPort = typeof port === "number" ? port : config.port;
   server.listen(listenPort, config.host, () => {
     const address = server.address();
-    const activePort =
-      typeof address === 'object' && address ? address.port : listenPort;
+    const activePort = typeof address === "object" && address ? address.port : listenPort;
     logger.log(
       `[trello-trigger] Listening on http://${config.host}:${activePort} ` +
-        `(${config.targets.map((/** @type {{ id: string }} */ t) => t.id).join(', ') || 'no boards yet'}; ` +
-        `email=${notifier.enabled ? config.email.provider : 'off'}; ` +
-        `admin=${config.adminEmails.length > 0 ? 'on' : 'off'})`
+        `(${config.targets.map((/** @type {{ id: string }} */ t) => t.id).join(", ") || "no boards yet"}; ` +
+        `email=${notifier.enabled ? config.email.provider : "off"}; ` +
+        `admin=${config.adminEmails.length > 0 ? "on" : "off"})`,
     );
     manager.start();
   });
 
   if (registerSignals) {
-    process.on('SIGHUP', reloadFromDisk);
+    process.on("SIGHUP", reloadFromDisk);
     /** @param {string} signal */
     const shutdown = (signal) => {
       logger.log(`[trello-trigger] Received ${signal}, shutting down...`);
       manager.stop();
       server.close(() => process.exit(0));
-      if (typeof server.closeAllConnections === 'function') {
+      if (typeof server.closeAllConnections === "function") {
         server.closeAllConnections();
       }
       setTimeout(() => process.exit(1), 2000).unref();
     };
-    process.on('SIGINT', () => shutdown('SIGINT'));
-    process.on('SIGTERM', () => shutdown('SIGTERM'));
+    process.on("SIGINT", () => shutdown("SIGINT"));
+    process.on("SIGTERM", () => shutdown("SIGTERM"));
   }
 
   return { server, manager, config, reloadFromDisk };

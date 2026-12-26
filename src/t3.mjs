@@ -1,33 +1,27 @@
-import { execFile } from 'node:child_process';
-import fs from 'node:fs';
-import path from 'node:path';
-import { promisify } from 'node:util';
-import { asRecord } from './untrusted.mjs';
+import { execFile } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import { promisify } from "node:util";
+import { asRecord } from "./untrusted.mjs";
 
 const execFileAsync = promisify(execFile);
 
-const ACTIVE_THREAD_STATUSES = new Set([
-  'preparing',
-  'queued',
-  'starting',
-  'running',
-  'waiting',
-]);
+const ACTIVE_THREAD_STATUSES = new Set(["preparing", "queued", "starting", "running", "waiting"]);
 
 /** @param {string} projectPath */
 function resolveGitDir(projectPath) {
-  const dotGit = path.join(projectPath, '.git');
+  const dotGit = path.join(projectPath, ".git");
   try {
     const stat = fs.statSync(dotGit);
     if (stat.isDirectory()) return dotGit;
     if (stat.isFile()) {
-      const text = fs.readFileSync(dotGit, 'utf8').trim();
+      const text = fs.readFileSync(dotGit, "utf8").trim();
       const match = /^gitdir:\s*(.+)$/.exec(text);
       if (match) {
         const gitDir = path.resolve(projectPath, match[1].trim());
-        const commonDirFile = path.join(gitDir, 'commondir');
+        const commonDirFile = path.join(gitDir, "commondir");
         if (fs.existsSync(commonDirFile)) {
-          const rel = fs.readFileSync(commonDirFile, 'utf8').trim();
+          const rel = fs.readFileSync(commonDirFile, "utf8").trim();
           return path.resolve(gitDir, rel);
         }
         return gitDir;
@@ -40,19 +34,15 @@ function resolveGitDir(projectPath) {
 }
 
 /** @param {string} projectPath @param {number} everyMinutes @param {number} [nowMs] */
-export function readCoordinatorLease(
-  projectPath,
-  everyMinutes,
-  nowMs = Date.now()
-) {
+export function readCoordinatorLease(projectPath, everyMinutes, nowMs = Date.now()) {
   const gitDir = resolveGitDir(projectPath);
   if (!gitDir) return { live: false, runId: null, startedAt: null };
 
-  const leasePath = path.join(gitDir, 'trello-coordinator', 'lease');
+  const leasePath = path.join(gitDir, "trello-coordinator", "lease");
   try {
-    const raw = asRecord(JSON.parse(fs.readFileSync(leasePath, 'utf8')));
-    const runId = typeof raw.runId === 'string' ? raw.runId : null;
-    const startedAt = typeof raw.startedAt === 'string' ? raw.startedAt : null;
+    const raw = asRecord(JSON.parse(fs.readFileSync(leasePath, "utf8")));
+    const runId = typeof raw.runId === "string" ? raw.runId : null;
+    const startedAt = typeof raw.startedAt === "string" ? raw.startedAt : null;
     if (!runId || !startedAt) {
       return { live: false, runId: null, startedAt: null };
     }
@@ -74,10 +64,9 @@ export function readCoordinatorLease(
 
 /** @param {import('../types/internal.d.ts').ThreadSummary | null | undefined} thread @param {import('../types/internal.d.ts').CoordinatorLease | null | undefined} lease */
 export function summarizeThreadState(thread, lease) {
-  const status = String(thread?.status || 'unknown');
+  const status = String(thread?.status || "unknown");
   const activeRunId = thread?.activeRunId || null;
-  const threadRunning =
-    Boolean(activeRunId) || ACTIVE_THREAD_STATUSES.has(status);
+  const threadRunning = Boolean(activeRunId) || ACTIVE_THREAD_STATUSES.has(status);
   const pendingTasks = Array.isArray(thread?.pendingBackgroundTasks)
     ? thread.pendingBackgroundTasks
     : [];
@@ -86,15 +75,11 @@ export function summarizeThreadState(thread, lease) {
     : 0;
   const blockedOnThreadWait = Boolean(thread?.blockedOnThreadWait);
   const waitingForInput =
-    Boolean(thread?.waitingForInput) ||
-    Number(thread?.pendingRequestCount || 0) > 0;
+    Boolean(thread?.waitingForInput) || Number(thread?.pendingRequestCount || 0) > 0;
   const leaseLive = Boolean(lease?.live);
 
   const hasDelegatedWork =
-    pendingTasks.length > 0 ||
-    blockedOnThreadWait ||
-    watchedPrCount > 0 ||
-    status === 'waiting';
+    pendingTasks.length > 0 || blockedOnThreadWait || watchedPrCount > 0 || status === "waiting";
   const busy = threadRunning || hasDelegatedWork || leaseLive;
 
   return {
@@ -121,7 +106,7 @@ export function createT3Client({
 }) {
   const childEnv = {
     ...process.env,
-    PATH: `/opt/homebrew/bin:/usr/local/bin:${process.env.PATH || '/usr/bin:/bin'}`,
+    PATH: `/opt/homebrew/bin:/usr/local/bin:${process.env.PATH || "/usr/bin:/bin"}`,
   };
 
   /** @param {string[]} args @param {number} [customTimeoutMs] */
@@ -137,42 +122,24 @@ export function createT3Client({
   return {
     /** @param {{ id: string, threadId: string, projectPath: string, everyMinutes: number }} target @param {number} [nowMs] */
     async inspectTarget(target, nowMs = Date.now()) {
-      const stdout = await runT3([
-        'thread',
-        'show',
-        '--messages',
-        '0',
-        '--json',
-        target.threadId,
-      ]);
+      const stdout = await runT3(["thread", "show", "--messages", "0", "--json", target.threadId]);
       const parsed = JSON.parse(stdout);
       /** @type {import('../types/internal.d.ts').ThreadSummary} */
       const thread = asRecord(asRecord(parsed).thread || parsed);
       if (thread.threadId !== target.threadId) {
         throw new Error(`Coordinator thread not found for "${target.id}".`);
       }
-      const lease = readLeaseImpl(
-        target.projectPath,
-        target.everyMinutes,
-        nowMs
-      );
+      const lease = readLeaseImpl(target.projectPath, target.everyMinutes, nowMs);
       return summarizeThreadState(thread, lease);
     },
 
     /** @param {string} projectPath @returns {Promise<import('../types/internal.d.ts').ThreadSummary[]>} */
     async listProjectThreads(projectPath) {
       try {
-        const stdout = await runT3(
-          ['thread', 'list', '--project', projectPath, '--json'],
-          15000
-        );
+        const stdout = await runT3(["thread", "list", "--project", projectPath, "--json"], 15000);
         const parsed = JSON.parse(stdout);
-        const threads = Array.isArray(parsed)
-          ? parsed
-          : asRecord(parsed).threads;
-        return Array.isArray(threads)
-          ? threads.filter(Boolean).map(asRecord)
-          : [];
+        const threads = Array.isArray(parsed) ? parsed : asRecord(parsed).threads;
+        return Array.isArray(threads) ? threads.filter(Boolean).map(asRecord) : [];
       } catch {
         return [];
       }
@@ -180,8 +147,8 @@ export function createT3Client({
 
     /** @param {{ id: string, threadId: string, prompt?: string }} target */
     async triggerTarget(target) {
-      if (!target.prompt) throw new Error('The coordinator prompt is missing.');
-      await runT3(['thread', 'send', target.threadId, target.prompt]);
+      if (!target.prompt) throw new Error("The coordinator prompt is missing.");
+      await runT3(["thread", "send", target.threadId, target.prompt]);
     },
   };
 }
