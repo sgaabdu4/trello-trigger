@@ -6,9 +6,7 @@
       "!.agents",
       "!.claude",
       "!coverage",
-      "!public/logos",
-      "!.hooks",
-      "!.hard-eng"
+      "!public/logos"
     ]
   },
   "formatter": {

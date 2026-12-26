@@ -1,6 +1,6 @@
-import assert from 'node:assert/strict';
-import test from 'node:test';
-import { setGlobalProp } from './helpers.mjs';
+import assert from "node:assert/strict";
+import test from "node:test";
+import { setGlobalProp } from "./helpers.mjs";
 
 /** @typedef {import('../types/internal.d.ts').MockElement} MockElement */
 
@@ -12,8 +12,8 @@ function makeElement(id) {
   const listeners = new Map();
   return {
     id,
-    innerHTML: '',
-    textContent: '',
+    innerHTML: "",
+    textContent: "",
     disabled: false,
     dataset: {},
     classList: {
@@ -63,53 +63,53 @@ function getEl(elements, id) {
   return el;
 }
 
-test('public/app.js hydrates boot state, renders cards across phases, and handles owner Manage toggle', async () => {
+test("public/app.js hydrates boot state, renders cards across phases, and handles owner Manage toggle", async () => {
   /** @type {Map<string, MockElement>} */
   const elements = new Map(
     [
-      'cards-grid',
-      'connection-pill',
-      'connection-label',
-      'email-status-text',
-      'test-email-btn',
-      'test-email-sep',
-      'browser-notify-btn',
-      'browser-notify-sep',
-      'manage-btn',
-      'manage-sep',
-      'sign-out-btn',
-      'sign-out-sep',
-      'install-btn',
-      'manage-backdrop',
-      'manage-list',
-      'manage-refresh-btn',
-      'manage-close-btn',
-      'toast-stack',
-      'boot-state',
-    ].map((id) => [id, makeElement(id)])
+      "cards-grid",
+      "connection-pill",
+      "connection-label",
+      "email-status-text",
+      "test-email-btn",
+      "test-email-sep",
+      "browser-notify-btn",
+      "browser-notify-sep",
+      "manage-btn",
+      "manage-sep",
+      "sign-out-btn",
+      "sign-out-sep",
+      "install-btn",
+      "manage-backdrop",
+      "manage-list",
+      "manage-refresh-btn",
+      "manage-close-btn",
+      "toast-stack",
+      "boot-state",
+    ].map((id) => [id, makeElement(id)]),
   );
 
-  getEl(elements, 'boot-state').textContent = JSON.stringify({
-    ownerName: 'Alex',
+  getEl(elements, "boot-state").textContent = JSON.stringify({
+    ownerName: "Alex",
     isAdmin: true,
     canSignOut: true,
     notifications: { enabled: true },
     targets: [
       {
-        id: 'alpha',
-        name: 'Project Alpha',
-        logoUrl: '/logos/alpha.svg',
-        trelloUrl: 'https://trello.com/b/EXAMPLE1',
-        phase: 'idle',
+        id: "alpha",
+        name: "Project Alpha",
+        logoUrl: "/logos/alpha.svg",
+        trelloUrl: "https://trello.com/b/EXAMPLE1",
+        phase: "idle",
         hostOnline: true,
       },
       {
-        id: 'beta',
-        name: 'Project Beta',
+        id: "beta",
+        name: "Project Beta",
         logoUrl: null,
-        trelloUrl: 'https://trello.com/b/EXAMPLE2',
-        phase: 'working',
-        startedAt: '2026-12-20T18:00:00.000Z',
+        trelloUrl: "https://trello.com/b/EXAMPLE2",
+        phase: "working",
+        startedAt: "2026-12-20T18:00:00.000Z",
         hostOnline: true,
       },
     ],
@@ -139,9 +139,9 @@ test('public/app.js hydrates boot state, renders cards across phases, and handle
       return {
         disabled: false,
         dataset: {
-          action: 'toggle-board',
-          boardId: 'gamma',
-          enabled: 'false',
+          action: "toggle-board",
+          boardId: "gamma",
+          enabled: "false",
         },
       };
     }
@@ -164,143 +164,133 @@ test('public/app.js hydrates boot state, renders cards across phases, and handle
   const docListeners = new Map();
 
   const restorers = [
-    setGlobalProp(
-      'setTimeout',
-      (/** @type {() => void} */ fn, /** @type {number} */ ms) => {
-        if (ms && ms >= 100) return 0;
-        return prevSetTimeout(fn, ms);
-      }
-    ),
-    setGlobalProp('document', fakeDoc),
-    setGlobalProp('Element', FakeElement),
-    setGlobalProp('window', {
+    setGlobalProp("setTimeout", (/** @type {() => void} */ fn, /** @type {number} */ ms) => {
+      if (ms && ms >= 100) return 0;
+      return prevSetTimeout(fn, ms);
+    }),
+    setGlobalProp("document", fakeDoc),
+    setGlobalProp("Element", FakeElement),
+    setGlobalProp("window", {
       addEventListener() {},
-      location: { href: '/' },
+      location: { href: "/" },
       open() {},
     }),
-    setGlobalProp('navigator', {}),
-    setGlobalProp('EventSource', FakeEventSource),
-    setGlobalProp('CSS', { escape: (/** @type {string} */ s) => s }),
+    setGlobalProp("navigator", {}),
+    setGlobalProp("EventSource", FakeEventSource),
+    setGlobalProp("CSS", { escape: (/** @type {string} */ s) => s }),
     setGlobalProp(
-      'fetch',
-      async (
-        /** @type {string | URL} */ url,
-        /** @type {RequestInit} */ init = {}
-      ) => {
-        const bodyText = typeof init.body === 'string' ? init.body : null;
+      "fetch",
+      async (/** @type {string | URL} */ url, /** @type {RequestInit} */ init = {}) => {
+        const bodyText = typeof init.body === "string" ? init.body : null;
         fetchCalls.push({
           url: String(url),
-          method: init.method || 'GET',
+          method: init.method || "GET",
           body: bodyText,
         });
-        if (String(url) === '/api/admin/discover') {
+        if (String(url) === "/api/admin/discover") {
           return new Response(
             JSON.stringify({
               boards: [
                 {
-                  id: 'alpha',
-                  name: 'Project Alpha',
+                  id: "alpha",
+                  name: "Project Alpha",
                   enabled: true,
                   ready: true,
                 },
                 {
-                  id: 'gamma',
-                  name: 'Project Gamma',
+                  id: "gamma",
+                  name: "Project Gamma",
                   enabled: false,
                   ready: true,
                 },
               ],
             }),
-            { status: 200 }
+            { status: 200 },
           );
         }
-        if (String(url) === '/api/admin/targets') {
+        if (String(url) === "/api/admin/targets") {
           return new Response(
             JSON.stringify({
               ok: true,
               snapshot: {
                 targets: [
                   {
-                    id: 'alpha',
-                    name: 'Project Alpha',
-                    trelloUrl: 'https://trello.com/b/EXAMPLE1',
-                    phase: 'waiting_owner',
+                    id: "alpha",
+                    name: "Project Alpha",
+                    trelloUrl: "https://trello.com/b/EXAMPLE1",
+                    phase: "waiting_owner",
                     hostOnline: true,
                   },
                   {
-                    id: 'gamma',
-                    name: 'Project Gamma',
-                    trelloUrl: 'https://trello.com/b/EXAMPLE3',
-                    phase: 'idle',
+                    id: "gamma",
+                    name: "Project Gamma",
+                    trelloUrl: "https://trello.com/b/EXAMPLE3",
+                    phase: "idle",
                     hostOnline: true,
                   },
                 ],
               },
             }),
-            { status: 200 }
+            { status: 200 },
           );
         }
-        return new Response(
-          JSON.stringify({ started: true, target: { name: 'Project Alpha' } }),
-          { status: 202 }
-        );
-      }
+        return new Response(JSON.stringify({ started: true, target: { name: "Project Alpha" } }), {
+          status: 202,
+        });
+      },
     ),
   ];
 
   try {
-    const appModuleUrl = new URL('../public/app.js', import.meta.url).href;
+    const appModuleUrl = new URL("../public/app.js", import.meta.url).href;
     await import(appModuleUrl);
 
-    const gridEl = getEl(elements, 'cards-grid');
+    const gridEl = getEl(elements, "cards-grid");
     assert.match(gridEl.innerHTML, /Project Alpha/);
     assert.match(gridEl.innerHTML, /Project Beta/);
-    assert.equal(
-      getEl(elements, 'manage-btn').classList.contains('hidden'),
-      false
-    );
+    assert.equal(getEl(elements, "manage-btn").classList.contains("hidden"), false);
     const es = eventSources[0];
     assert.ok(es);
     es.onopen?.();
-    assert.equal(getEl(elements, 'connection-label').textContent, 'Live');
+    assert.equal(getEl(elements, "connection-label").textContent, "Live");
 
-    await getEl(elements, 'manage-btn').trigger('click');
+    await getEl(elements, "manage-btn").trigger("click");
     await new Promise((r) => prevSetTimeout(r, 10));
-    assert.match(getEl(elements, 'manage-list').innerHTML, /Project Gamma/);
+    assert.match(getEl(elements, "manage-list").innerHTML, /Project Gamma/);
 
-    await getEl(elements, 'manage-list').trigger('click', {
+    await getEl(elements, "manage-list").trigger("click", {
       target: new FakeElement(),
     });
     await new Promise((r) => prevSetTimeout(r, 10));
     assert.match(gridEl.innerHTML, /Waiting on Alex/);
     assert.match(gridEl.innerHTML, /Project Gamma/);
 
-    const toggleCall = fetchCalls.find((c) => c.url === '/api/admin/targets');
+    const toggleCall = fetchCalls.find((c) => c.url === "/api/admin/targets");
     assert.ok(toggleCall);
-    assert.equal(toggleCall.method, 'POST');
-    assert.deepEqual(JSON.parse(toggleCall.body || '{}'), {
-      id: 'gamma',
-      action: 'enable',
+    assert.equal(toggleCall.method, "POST");
+    assert.deepEqual(JSON.parse(toggleCall.body || "{}"), {
+      id: "gamma",
+      action: "enable",
     });
 
-    const onFinished = esListeners.get('finished');
+    const onFinished = esListeners.get("finished");
     assert.ok(onFinished);
     onFinished({
       data: JSON.stringify({
         target: {
-          id: 'alpha',
-          name: 'Project Alpha',
-          trelloUrl: 'https://trello.com/b/EXAMPLE1',
-          lastOutcome: 'completed',
+          id: "alpha",
+          name: "Project Alpha",
+          trelloUrl: "https://trello.com/b/EXAMPLE1",
+          lastOutcome: "completed",
           lastDurationMs: 12000,
         },
         snapshot: {
           targets: [
             {
-              id: 'alpha',
-              name: 'Project Alpha',
-              trelloUrl: 'https://trello.com/b/EXAMPLE1',
-              phase: 'idle',
+              id: "alpha",
+              name: "Project Alpha",
+              trelloUrl: "https://trello.com/b/EXAMPLE1",
+              phase: "idle",
               hostOnline: true,
             },
           ],
@@ -308,10 +298,10 @@ test('public/app.js hydrates boot state, renders cards across phases, and handle
       }),
     });
     assert.match(gridEl.innerHTML, /Open Trello/);
-    assert.ok(fetchCalls.some((c) => c.url === '/api/admin/discover'));
+    assert.ok(fetchCalls.some((c) => c.url === "/api/admin/discover"));
   } finally {
     fakeDoc.hidden = true;
-    docListeners.get('visibilitychange')?.();
+    docListeners.get("visibilitychange")?.();
     for (const restore of restorers.reverse()) {
       restore();
     }

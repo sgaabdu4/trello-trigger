@@ -13,7 +13,6 @@
     "types",
     "worker",
     "test",
-    "tests",
-    ".hooks/untrusted-input.d.ts"
+    "tests"
   ]
 }

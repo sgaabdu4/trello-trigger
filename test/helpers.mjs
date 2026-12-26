@@ -1,5 +1,5 @@
-import assert from 'node:assert/strict';
-import { asRecord } from '../src/untrusted.mjs';
+import assert from "node:assert/strict";
+import { asRecord } from "../src/untrusted.mjs";
 
 /** @param {string} prop @param {unknown} value */
 export function setGlobalProp(prop, value) {
@@ -21,10 +21,10 @@ export function setGlobalProp(prop, value) {
 /** @param {import('node:http').Server} server */
 export async function listen(server) {
   await new Promise((resolve) => {
-    server.listen(0, '127.0.0.1', () => resolve(undefined));
+    server.listen(0, "127.0.0.1", () => resolve(undefined));
   });
   const address = server.address();
-  assert.ok(address !== null && typeof address === 'object');
+  assert.ok(address !== null && typeof address === "object");
   return `http://127.0.0.1:${address.port}`;
 }
 

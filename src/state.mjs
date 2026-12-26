@@ -1,5 +1,5 @@
-import { EventEmitter } from 'node:events';
-import { errorText } from './untrusted.mjs';
+import { EventEmitter } from "node:events";
+import { errorText } from "./untrusted.mjs";
 
 /** @typedef {import('../types/internal.d.ts').TargetEntry} TargetEntry */
 /** @typedef {import('../types/internal.d.ts').RunState} RunState */
@@ -10,7 +10,7 @@ export class ConflictError extends Error {
   /** @param {string} message */
   constructor(message) {
     super(message);
-    this.name = 'ConflictError';
+    this.name = "ConflictError";
     this.statusCode = 409;
   }
 }
@@ -19,7 +19,7 @@ export class NotFoundError extends Error {
   /** @param {string} message */
   constructor(message) {
     super(message);
-    this.name = 'NotFoundError';
+    this.name = "NotFoundError";
     this.statusCode = 404;
   }
 }
@@ -28,7 +28,7 @@ export class ServiceUnavailableError extends Error {
   /** @param {string} message */
   constructor(message) {
     super(message);
-    this.name = 'ServiceUnavailableError';
+    this.name = "ServiceUnavailableError";
     this.statusCode = 503;
   }
 }
@@ -37,7 +37,7 @@ export class ServiceUnavailableError extends Error {
 function createInitialState(target) {
   return {
     target,
-    phase: 'idle',
+    phase: "idle",
     startedAt: null,
     lastCompletedAt: null,
     lastDurationMs: null,
@@ -66,7 +66,7 @@ export function createCoordinatorManager({
   targets: initialTargets,
   t3Client,
   notifier,
-  ownerName = 'the owner',
+  ownerName = "the owner",
   pollActiveMs = 5000,
   pollWatchedIdleMs = 30000,
   settlePolls = 2,
@@ -104,18 +104,13 @@ export function createCoordinatorManager({
       description: s.target.description,
       trelloUrl: s.target.trelloUrl,
       phase: s.phase,
-      busy:
-        s.phase === 'starting' ||
-        s.phase === 'checking' ||
-        s.phase === 'working',
+      busy: s.phase === "starting" || s.phase === "checking" || s.phase === "working",
       startedAt: s.startedAt,
       lastCompletedAt: s.lastCompletedAt,
       lastDurationMs: s.lastDurationMs,
       lastOutcome: s.lastOutcome,
       cooldownUntil:
-        s.cooldownUntil && s.cooldownUntil > now()
-          ? new Date(s.cooldownUntil).toISOString()
-          : null,
+        s.cooldownUntil && s.cooldownUntil > now() ? new Date(s.cooldownUntil).toISOString() : null,
       activeTaskCount: s.activeTaskCount,
       watchedPrCount: s.watchedPrCount,
       hostOnline: s.hostOnline,
@@ -138,8 +133,8 @@ export function createCoordinatorManager({
   }
 
   /** @param {string} [eventType] @param {import('../types/internal.d.ts').ManagerEventData | null} [payload] */
-  function emitUpdate(eventType = 'state', payload = null) {
-    emitter.emit('event', {
+  function emitUpdate(eventType = "state", payload = null) {
+    emitter.emit("event", {
       type: eventType,
       data: payload || getSnapshot(),
     });
@@ -149,10 +144,10 @@ export function createCoordinatorManager({
     const ids = [];
     for (const s of stateMap.values()) {
       if (
-        s.phase === 'starting' ||
-        s.phase === 'checking' ||
-        s.phase === 'working' ||
-        s.phase === 'waiting_owner'
+        s.phase === "starting" ||
+        s.phase === "checking" ||
+        s.phase === "working" ||
+        s.phase === "waiting_owner"
       ) {
         ids.push(s.target.id);
       }
@@ -168,7 +163,7 @@ export function createCoordinatorManager({
     }
     const activeIds = getActiveTargetIds();
     const anyOfflineOrErrored = Array.from(stateMap.values()).some(
-      (s) => !s.hostOnline || s._consecutiveErrors > 0
+      (s) => !s.hostOnline || s._consecutiveErrors > 0,
     );
     if (activeIds.length > 0) {
       // Only poll active project(s) while work is running
@@ -195,24 +190,24 @@ export function createCoordinatorManager({
       // Zero active runs and zero open tabs -> sleep completely (0% CPU)
       return;
     }
-    if (typeof pollTimer.unref === 'function') {
+    if (typeof pollTimer.unref === "function") {
       pollTimer.unref();
     }
   }
 
   /** @param {ThreadState} summary @returns {RunState['phase']} */
   function deriveBusyPhase(summary) {
-    if (summary.waitingForInput) return 'waiting_owner';
+    if (summary.waitingForInput) return "waiting_owner";
     if (
-      summary.status === 'waiting' ||
+      summary.status === "waiting" ||
       summary.pendingTaskCount > 0 ||
       summary.watchedPrCount > 0 ||
       summary.blockedOnThreadWait ||
       (summary.leaseLive && !summary.threadRunning)
     ) {
-      return 'working';
+      return "working";
     }
-    return 'checking';
+    return "checking";
   }
 
   /** @param {string} id */
@@ -227,12 +222,10 @@ export function createCoordinatorManager({
       summary = await t3Client.inspectTarget(s.target, currentMs);
     } catch (err) {
       s._consecutiveErrors += 1;
-      logger.error(
-        `[t3] Inspect failed for ${id} (${s._consecutiveErrors}/3): ${errorText(err)}`
-      );
+      logger.error(`[t3] Inspect failed for ${id} (${s._consecutiveErrors}/3): ${errorText(err)}`);
       if (s._consecutiveErrors >= 3) {
         s.hostOnline = false;
-        s.errorMessage = 'T3 Code on the host is offline or unreachable.';
+        s.errorMessage = "T3 Code on the host is offline or unreachable.";
       }
       return JSON.stringify(toPublicView(s)) !== prevSerialized;
     }
@@ -251,7 +244,7 @@ export function createCoordinatorManager({
       summary.latestRunId !== null &&
       summary.latestRunId !== s._baselineRunId;
 
-    if (s.phase === 'starting') {
+    if (s.phase === "starting") {
       if (summary.busy || runIdAdvanced) {
         s._sawRunStart = true;
         s._settleCount = 0;
@@ -260,26 +253,19 @@ export function createCoordinatorManager({
         } else {
           // Run started and already completed before the next poll
           s._settleCount = 1;
-          s.phase = 'checking';
+          s.phase = "checking";
         }
-      } else if (
-        s._triggerSentAtMs !== null &&
-        currentMs - s._triggerSentAtMs > startTimeoutMs
-      ) {
-        s.phase = 'idle';
+      } else if (s._triggerSentAtMs !== null && currentMs - s._triggerSentAtMs > startTimeoutMs) {
+        s.phase = "idle";
         s.startedAt = null;
         s._notifyOnFinish = false;
         s._triggerSentAtMs = null;
         s._baselineRunId = null;
         s.errorMessage = `Run did not start within 90s. Try again or check with ${ownerName}.`;
       }
-    } else if (
-      s.phase === 'checking' ||
-      s.phase === 'working' ||
-      s.phase === 'waiting_owner'
-    ) {
+    } else if (s.phase === "checking" || s.phase === "working" || s.phase === "waiting_owner") {
       if (summary.waitingForInput) {
-        s.phase = 'waiting_owner';
+        s.phase = "waiting_owner";
         s._settleCount = 0;
       } else if (summary.busy) {
         s.phase = deriveBusyPhase(summary);
@@ -288,22 +274,19 @@ export function createCoordinatorManager({
         s._settleCount += 1;
         if (s._settleCount >= settlePolls) {
           const startedMs = s.startedAt ? Date.parse(s.startedAt) : currentMs;
-          const durationMs = Number.isFinite(startedMs)
-            ? Math.max(0, currentMs - startedMs)
-            : null;
+          const durationMs = Number.isFinite(startedMs) ? Math.max(0, currentMs - startedMs) : null;
           const outcome =
-            summary.status === 'failed' || summary.status === 'interrupted'
+            summary.status === "failed" || summary.status === "interrupted"
               ? summary.status
-              : 'completed';
+              : "completed";
           const shouldNotify = s._notifyOnFinish;
 
-          s.phase = 'idle';
+          s.phase = "idle";
           s.startedAt = null;
           s.lastCompletedAt = new Date(currentMs).toISOString();
           s.lastDurationMs = durationMs;
           s.lastOutcome = outcome;
-          s.cooldownUntil =
-            shouldNotify && cooldownMs > 0 ? currentMs + cooldownMs : null;
+          s.cooldownUntil = shouldNotify && cooldownMs > 0 ? currentMs + cooldownMs : null;
           s._settleCount = 0;
           s._sawRunStart = false;
           s._notifyOnFinish = false;
@@ -311,10 +294,8 @@ export function createCoordinatorManager({
           s._baselineRunId = null;
 
           if (shouldNotify) {
-            logger.info(
-              `[run] ${id} finished (${outcome}, ${durationMs ?? 0}ms)`
-            );
-            emitUpdate('finished', {
+            logger.info(`[run] ${id} finished (${outcome}, ${durationMs ?? 0}ms)`);
+            emitUpdate("finished", {
               target: toPublicView(s),
               snapshot: getSnapshot(),
             });
@@ -330,16 +311,13 @@ export function createCoordinatorManager({
     } else {
       // Currently idle: detect externally started work so UI locks Start button
       if (summary.waitingForInput) {
-        s.phase = 'waiting_owner';
+        s.phase = "waiting_owner";
         s.startedAt =
-          summary.leaseStartedAt ||
-          summary.updatedAt ||
-          new Date(currentMs).toISOString();
+          summary.leaseStartedAt || summary.updatedAt || new Date(currentMs).toISOString();
         s._notifyOnFinish = false;
       } else if (summary.busy) {
         s.phase = deriveBusyPhase(summary);
-        s.startedAt =
-          summary.leaseStartedAt || new Date(currentMs).toISOString();
+        s.startedAt = summary.leaseStartedAt || new Date(currentMs).toISOString();
         s._notifyOnFinish = false;
         s._settleCount = 0;
       }
@@ -367,7 +345,7 @@ export function createCoordinatorManager({
         lastFullPollAtMs = now();
       }
       if (anyChanged || forceEmit) {
-        emitUpdate('state');
+        emitUpdate("state");
       }
       return getSnapshot();
     } finally {
@@ -390,12 +368,12 @@ export function createCoordinatorManager({
       if (!nextIds.has(id)) {
         const isBusy =
           triggerLocks.has(id) ||
-          s.phase === 'starting' ||
-          s.phase === 'checking' ||
-          s.phase === 'working';
+          s.phase === "starting" ||
+          s.phase === "checking" ||
+          s.phase === "working";
         if (isBusy) {
           throw new ConflictError(
-            `${s.target.name} is currently running and cannot be removed yet.`
+            `${s.target.name} is currently running and cannot be removed yet.`,
           );
         }
       }
@@ -427,12 +405,10 @@ export function createCoordinatorManager({
       }
     }
 
-    emitUpdate('state');
+    emitUpdate("state");
     if (addedIds.length > 0 && !stopped) {
       pollAll({ onlyIds: addedIds }).catch((err) => {
-        logger.error(
-          `[reload] Initial poll for new targets failed: ${errorText(err)}`
-        );
+        logger.error(`[reload] Initial poll for new targets failed: ${errorText(err)}`);
       });
     } else {
       scheduleNextPoll();
@@ -466,17 +442,13 @@ export function createCoordinatorManager({
 
     triggerLocks.add(id);
     try {
-      if (
-        s.phase === 'starting' ||
-        s.phase === 'checking' ||
-        s.phase === 'working'
-      ) {
+      if (s.phase === "starting" || s.phase === "checking" || s.phase === "working") {
         throw new ConflictError(`${target.name} is already running.`);
       }
       if (s.cooldownUntil && s.cooldownUntil > now()) {
         const secs = Math.max(1, Math.ceil((s.cooldownUntil - now()) / 1000));
         throw new ConflictError(
-          `${target.name} just finished. Please wait ${secs}s before starting another check.`
+          `${target.name} just finished. Please wait ${secs}s before starting another check.`,
         );
       }
 
@@ -486,11 +458,11 @@ export function createCoordinatorManager({
         preCheck = await t3Client.inspectTarget(target, now());
       } catch (err) {
         s.hostOnline = false;
-        s.errorMessage = 'T3 Code on the host is offline or unreachable.';
-        emitUpdate('state');
+        s.errorMessage = "T3 Code on the host is offline or unreachable.";
+        emitUpdate("state");
         logger.error(`[trigger] Pre-check failed for ${id}: ${errorText(err)}`);
         throw new ServiceUnavailableError(
-          `T3 Code on the host is currently offline. Please check with ${ownerName}.`
+          `T3 Code on the host is currently offline. Please check with ${ownerName}.`,
         );
       }
 
@@ -498,14 +470,11 @@ export function createCoordinatorManager({
         s.hostOnline = true;
         s.errorMessage = null;
         s.phase = deriveBusyPhase(preCheck);
-        s.startedAt =
-          s.startedAt ||
-          preCheck.leaseStartedAt ||
-          new Date(now()).toISOString();
+        s.startedAt = s.startedAt || preCheck.leaseStartedAt || new Date(now()).toISOString();
         s.activeTaskCount = preCheck.pendingTaskCount;
         s.watchedPrCount = preCheck.watchedPrCount;
         s.leaseLive = preCheck.leaseLive;
-        emitUpdate('state');
+        emitUpdate("state");
         throw new ConflictError(`${target.name} is already running.`);
       }
 
@@ -515,13 +484,13 @@ export function createCoordinatorManager({
       } catch (err) {
         logger.error(`[trigger] Failed to send to ${id}: ${errorText(err)}`);
         throw new ServiceUnavailableError(
-          `Could not start ${target.name}. Please try again or check with ${ownerName}.`
+          `Could not start ${target.name}. Please try again or check with ${ownerName}.`,
         );
       }
 
       s.hostOnline = true;
       s.errorMessage = null;
-      s.phase = 'starting';
+      s.phase = "starting";
       s.startedAt = new Date(startMs).toISOString();
       s._baselineRunId = preCheck.latestRunId;
       s._latestRunId = preCheck.latestRunId;
@@ -531,10 +500,8 @@ export function createCoordinatorManager({
       s._triggerSentAtMs = startMs;
       s._startedBy = requestedBy;
 
-      logger.info(
-        `[trigger] Started ${id}${requestedBy ? ` (by ${requestedBy})` : ''}`
-      );
-      emitUpdate('state');
+      logger.info(`[trigger] Started ${id}${requestedBy ? ` (by ${requestedBy})` : ""}`);
+      emitUpdate("state");
       scheduleNextPoll();
       return toPublicView(s);
     } finally {
@@ -559,8 +526,8 @@ export function createCoordinatorManager({
 
   /** @param {(event: ManagerEvent) => void} listener */
   function subscribe(listener) {
-    emitter.on('event', listener);
-    return () => emitter.off('event', listener);
+    emitter.on("event", listener);
+    return () => emitter.off("event", listener);
   }
 
   return {

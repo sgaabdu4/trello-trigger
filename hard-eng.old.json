@@ -1,0 +1,7 @@
+[
+  {"rule":"dead-code fallow/code-duplication","first":11,"counted":0},
+  {"rule":"dead-code fallow/high-cognitive-complexity","first":3,"counted":0},
+  {"rule":"dead-code fallow/high-complexity","first":9,"counted":0},
+  {"rule":"dead-code fallow/high-cyclomatic-complexity","first":1,"counted":0},
+  {"rule":"own-rules same-list","first":1,"counted":0}
+]

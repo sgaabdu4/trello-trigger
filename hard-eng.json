@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "base_branch": "main",
+  "screens": {
+    "apps": [
+      {
+        "app": ".",
+        "words": [
+          "--start",
+          "env PORT={port} REQUIRE_ORIGIN_TOKEN=false TARGETS_FILE=./targets.example.json node src/index.mjs",
+          "--route",
+          "/"
+        ]
+      }
+    ]
+  }
+}

@@ -15,8 +15,31 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"$(git rev-parse --show-toplevel)/.hooks/hard-eng.py\" session claude",
-            "timeout": 60
+            "command": "\"$CLAUDE_PROJECT_DIR/.he/hard-eng\" hook",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_PROJECT_DIR/.he/hard-eng\" hook",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "Bash|Monitor|PowerShell|AskUserQuestion|Artifact",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_PROJECT_DIR/.he/hard-eng\" hook",
+            "timeout": 10
           }
         ]
       }
@@ -26,61 +49,32 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"$(git rev-parse --show-toplevel)/.hooks/hard-eng.py\" stop claude",
-            "timeout": 3600
+            "command": "\"$CLAUDE_PROJECT_DIR/.he/hard-eng\" hook",
+            "timeout": 40
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "AskUserQuestion|mcp__.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_PROJECT_DIR/.he/hard-eng\" hook",
+            "timeout": 10
           }
         ]
       }
     ],
     "PostToolUseFailure": [
       {
+        "matcher": "mcp__.*",
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"$CLAUDE_PROJECT_DIR/.hooks/failures.py\" 2>/dev/null || true",
-            "timeout": 5
-          }
-        ]
-      }
-    ],
-    "PreToolUse": [
-      {
-        "matcher": "Bash",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "python3 \"$CLAUDE_PROJECT_DIR/.hooks/polling.py\" 2>/dev/null || true",
-            "timeout": 5
-          }
-        ]
-      },
-      {
-        "matcher": "mcp__.*pull_request_(create|update)",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "python3 \"$CLAUDE_PROJECT_DIR/.hooks/polling.py\" 2>/dev/null || true",
-            "timeout": 5
-          }
-        ]
-      },
-      {
-        "matcher": "Artifact",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "python3 \"$CLAUDE_PROJECT_DIR/.hooks/previews.py\" 2>/dev/null || true",
-            "timeout": 5
-          }
-        ]
-      },
-      {
-        "matcher": "AskUserQuestion",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "python3 \"$CLAUDE_PROJECT_DIR/.hooks/polling.py\" 2>/dev/null || true",
-            "timeout": 5
+            "command": "\"$CLAUDE_PROJECT_DIR/.he/hard-eng\" hook",
+            "timeout": 10
           }
         ]
       }
