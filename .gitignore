@@ -3,7 +3,6 @@
 !.env.example
 targets.json
 public/logos/*
-!public/logos/.gitkeep
 worker/wrangler.jsonc
 .wrangler/
 *.log
