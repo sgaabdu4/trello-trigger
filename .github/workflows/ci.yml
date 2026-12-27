@@ -1,4 +1,4 @@
-# Written by `hard-eng install`, sha256:e297173313a33497. Keep your own jobs in another file.
+# Written by `hard-eng install`, sha256:e281d1986ac99042. Keep your own jobs in another file.
 name: ci
 
 on:
@@ -40,7 +40,7 @@ jobs:
       - name: Say which part is covered
         id: stage
         env:
-          BASE_BRANCH: "main"
+          BASE_BRANCH: ${{ github.ref_name }}
           BEFORE: ${{ github.event.before }}
           GITHUB_TOKEN: ${{ github.token }}
         run: .he/hard-eng stage --root . --base "$BEFORE" --base-branch "$BASE_BRANCH" --keep "$RUNNER_TEMP/stage-replies"
@@ -73,6 +73,9 @@ jobs:
           elif [ -d "$data" ]; then
             echo "tools=empty" >> "$GITHUB_OUTPUT"
           fi
+          if [ -n "$(find "$data/advisories" -name '*.json' -mmin -1200 2>/dev/null)" ]; then
+            echo "faults=kept" >> "$GITHUB_OUTPUT"
+          fi
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: tools
         if: steps.machine.outputs.tools != 'kept'
@@ -90,6 +93,24 @@ jobs:
         shell: bash
         run: command -v google-chrome google-chrome-stable chromium chromium-browser || .he/hard-eng tools install chrome-headless-shell
         if: steps.tools.outputs.cache-hit != 'true' || steps.machine.outputs.tools != ''
+      - name: Install the pinned engine of Safari
+        run: .he/hard-eng tools install webkit
+        if: runner.arch == 'X64' && (steps.tools.outputs.cache-hit != 'true' || steps.machine.outputs.tools != '')
+      - name: Name the day
+        id: day
+        run: echo "day=$(date -u +%F)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: faults
+        if: steps.machine.outputs.faults != 'kept'
+        with:
+          path: ~/.local/share/hard-eng/advisories
+          key: advisories-${{ runner.os }}-${{ steps.day.outputs.day }}
+          lookup-only: true
+      - name: Fetch the fault list of the day
+        if: steps.machine.outputs.faults != 'kept' && (steps.faults.outputs.cache-hit != 'true' || steps.machine.outputs.tools != '')
+        run: |
+          .he/hard-eng tools install osv-scanner
+          .he/hard-eng packages refresh --base HEAD
 
   check:
     name: check
@@ -114,6 +135,9 @@ jobs:
           elif [ -d "$data" ]; then
             echo "tools=empty" >> "$GITHUB_OUTPUT"
           fi
+          if [ -n "$(find "$data/advisories" -name '*.json' -mmin -1200 2>/dev/null)" ]; then
+            echo "faults=kept" >> "$GITHUB_OUTPUT"
+          fi
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         if: steps.machine.outputs.tools != 'kept'
         with:
@@ -127,13 +151,20 @@ jobs:
       - name: Install the pinned browser where the machine has none
         shell: bash
         run: command -v google-chrome google-chrome-stable chromium chromium-browser || .he/hard-eng tools install chrome-headless-shell
+      - name: Install the pinned engine of Safari
+        run: .he/hard-eng tools install webkit
+        if: runner.arch == 'X64'
+      - name: Install the system packages of that engine
+        if: github.job == 'verify' && runner.arch == 'X64' && runner.environment == 'github-hosted'
+        shell: bash
+        run: sudo bash "$(dirname "$(.he/hard-eng tools path webkit)")/../install-dependencies.sh" --autoinstall
       - name: Install the project's locked packages without lifecycle scripts
         run: '"$(.he/hard-eng tools path bun)" install --frozen-lockfile --ignore-scripts'
       - name: Name the day
         id: day
         run: echo "day=$(date -u +%F)" >> "$GITHUB_OUTPUT"
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        if: github.job == 'check' # verify reads no fault list.
+        if: github.job == 'check' && steps.machine.outputs.faults != 'kept' # verify reads no fault list.
         with:
           path: ~/.local/share/hard-eng/advisories
           key: advisories-${{ runner.os }}-${{ steps.day.outputs.day }}
