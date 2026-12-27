@@ -58,13 +58,17 @@ export function formatDisplayName(dirName) {
 }
 
 /** @param {string} projectPath */
-export function findProjectLogo(projectPath) {
+function findProjectLogo(projectPath) {
   for (const rel of LOGO_CANDIDATES) {
     const full = path.join(projectPath, rel);
     if (isValidLogoFile(full)) return full;
   }
 
-  // Also check one level deep for monorepo web packages (e.g. *-website/public/logo.png)
+  return findNestedLogo(projectPath);
+}
+
+/** Also check one level deep for monorepo web packages (e.g. *-website/public/logo.png). @param {string} projectPath */
+function findNestedLogo(projectPath) {
   let entries;
   try {
     entries = fs.readdirSync(projectPath, { withFileTypes: true });
@@ -72,14 +76,23 @@ export function findProjectLogo(projectPath) {
     return null;
   }
   for (const entry of entries) {
-    if (!entry.isDirectory() || entry.isSymbolicLink()) continue;
-    if (SKIP_DIRS.has(entry.name) || entry.name.startsWith(".")) continue;
+    if (!isWalkable(entry)) continue;
     for (const rel of LOGO_CANDIDATES.slice(0, 6)) {
       const full = path.join(projectPath, entry.name, rel);
       if (isValidLogoFile(full)) return full;
     }
   }
   return null;
+}
+
+/** A folder that may hold a project: real, not hidden, not a build or package folder. @param {fs.Dirent} entry */
+function isWalkable(entry) {
+  return (
+    entry.isDirectory() &&
+    !entry.isSymbolicLink() &&
+    !SKIP_DIRS.has(entry.name) &&
+    !entry.name.startsWith(".")
+  );
 }
 
 /** @param {string} filePath */
@@ -120,7 +133,7 @@ export function pickCoordinatorThread(threads) {
 }
 
 /** @param {string} projectPath */
-export function readTrelloConfig(projectPath) {
+function readTrelloConfig(projectPath) {
   const file = path.join(projectPath, "trello.json");
   if (!fs.existsSync(file)) return null;
   try {
@@ -159,8 +172,7 @@ function collectTrelloRepos(scanDirs, maxDepth = 2) {
     }
     if (depth === maxDepth) return;
     for (const entry of entries) {
-      if (!entry.isDirectory() || entry.isSymbolicLink()) continue;
-      if (SKIP_DIRS.has(entry.name) || entry.name.startsWith(".")) continue;
+      if (!isWalkable(entry)) continue;
       walk(path.join(dir, entry.name), depth + 1);
     }
   }
@@ -171,6 +183,55 @@ function collectTrelloRepos(scanDirs, maxDepth = 2) {
     }
   }
   return Array.from(found).sort();
+}
+
+/** @param {string} dirName @param {Map<string, unknown>} taken */
+function freeProjectId(dirName, taken) {
+  const id = slugifyProjectId(dirName);
+  return taken.has(id) ? slugifyProjectId(dirName.replace(/[^a-z0-9]+/gi, "-")) : id;
+}
+
+/** The coordinator thread of a board: the saved one, else the one that looks right. @param {string} projectPath @param {{ threadId: string } | null} existing @param {import('../types/internal.d.ts').DiscoverBoardsOptions["t3Client"]} t3Client */
+async function findThread(projectPath, existing, t3Client) {
+  const threadId = existing?.threadId || null;
+  if (typeof t3Client?.listProjectThreads !== "function") {
+    return { threadId, threadTitle: null };
+  }
+  const threads = await t3Client.listProjectThreads(projectPath);
+  if (existing) {
+    const matched = threads.find(
+      (/** @type {{ threadId?: string }} */ t) => t.threadId === existing.threadId,
+    );
+    return { threadId, threadTitle: matched?.title || null };
+  }
+  const picked = pickCoordinatorThread(threads);
+  return { threadId: picked?.threadId || null, threadTitle: picked?.title || null };
+}
+
+/** What an enabled board keeps from `targets.json`, else what its folder says. @param {string} dirName @param {import('../types/internal.d.ts').TargetEntry | null} existing @param {ReturnType<typeof readTrelloConfig>} trello */
+function savedOrFound(dirName, existing, trello) {
+  return {
+    name: existing?.name || formatDisplayName(dirName),
+    trelloUrl: existing?.trelloUrl || trello?.trelloUrl || "",
+    everyMinutes: existing?.everyMinutes || trello?.everyMinutes || 58,
+    logoUrl: existing?.logoUrl || null,
+  };
+}
+
+/** @param {{ projectPath: string, existing: import('../types/internal.d.ts').TargetEntry | null, trello: ReturnType<typeof readTrelloConfig>, byId: Map<string, unknown>, t3Client: import('../types/internal.d.ts').DiscoverBoardsOptions["t3Client"] }} board */
+async function describeBoard({ projectPath, existing, trello, byId, t3Client }) {
+  const dirName = path.basename(projectPath);
+  const thread = await findThread(projectPath, existing, t3Client);
+  const kept = savedOrFound(dirName, existing, trello);
+  return {
+    id: existing ? existing.id : freeProjectId(dirName, byId),
+    projectPath,
+    ...thread,
+    ...kept,
+    logoSourcePath: findProjectLogo(projectPath),
+    enabled: Boolean(existing),
+    ready: Boolean(kept.trelloUrl && thread.threadId),
+  };
 }
 
 /** @param {import('../types/internal.d.ts').DiscoverBoardsOptions} [options] */
@@ -190,42 +251,7 @@ export async function discoverBoards({ scanDirs = [], t3Client, existingTargets 
     const trello = readTrelloConfig(projectPath);
     if (!trello && !existing) continue;
 
-    const dirName = path.basename(projectPath);
-    let id = existing ? existing.id : slugifyProjectId(dirName);
-    if (!existing && byId.has(id)) {
-      id = slugifyProjectId(dirName.replace(/[^a-z0-9]+/gi, "-"));
-    }
-
-    let threadId = existing?.threadId || null;
-    let threadTitle = null;
-    if (typeof t3Client?.listProjectThreads === "function") {
-      const threads = await t3Client.listProjectThreads(projectPath);
-      if (existing) {
-        const matched = threads.find(
-          (/** @type {{ threadId?: string }} */ t) => t.threadId === existing.threadId,
-        );
-        threadTitle = matched?.title || null;
-      } else {
-        const picked = pickCoordinatorThread(threads);
-        threadId = picked?.threadId || null;
-        threadTitle = picked?.title || null;
-      }
-    }
-
-    const logoSourcePath = findProjectLogo(projectPath);
-    results.push({
-      id,
-      name: existing?.name || formatDisplayName(dirName),
-      trelloUrl: existing?.trelloUrl || trello?.trelloUrl || "",
-      projectPath,
-      threadId,
-      threadTitle,
-      everyMinutes: existing?.everyMinutes || trello?.everyMinutes || 58,
-      logoUrl: existing?.logoUrl || null,
-      logoSourcePath,
-      enabled: Boolean(existing),
-      ready: Boolean((existing?.trelloUrl || trello?.trelloUrl) && threadId),
-    });
+    results.push(await describeBoard({ projectPath, existing, trello, byId, t3Client }));
   }
 
   return results;
@@ -257,4 +283,64 @@ export function saveTargetsFile(targetsFile, targets) {
   fs.chmodSync(tmpPath, 0o600);
   fs.renameSync(tmpPath, targetsFile);
   return validated;
+}
+
+/**
+ * Adds the project of `args.project` to the targets, or replaces its entry, and copies its logo.
+ * @param {{ args: Record<string, any>, projectPath: string, existing: Array<Record<string, unknown> & { id: string }>, targetsFile: string, publicDir: string, t3Bin: () => string, t3ClientFactory: (t3Bin: string) => { listProjectThreads: (projectPath: string) => Promise<import('../types/internal.d.ts').ThreadSummary[]> } }} options
+ */
+export async function registerProject({
+  args,
+  projectPath,
+  existing,
+  targetsFile,
+  publicDir,
+  t3Bin,
+  t3ClientFactory,
+}) {
+  if (!fs.existsSync(projectPath)) {
+    throw new Error(`Project path not found: ${projectPath}`);
+  }
+
+  const trello = readTrelloConfig(projectPath);
+  const trelloUrl = args.board || trello?.trelloUrl;
+  if (!trelloUrl) {
+    throw new Error(`No Trello board URL found in ${projectPath}/trello.json (pass --board).`);
+  }
+
+  const dirName = path.basename(projectPath);
+  const id = String(args.id || slugifyProjectId(dirName)).trim();
+  const name = String(args.name || formatDisplayName(dirName)).trim();
+  const everyMinutes = Number.parseInt(String(args.every || trello?.everyMinutes || 58), 10);
+
+  let threadId = args.thread ? String(args.thread).trim() : "";
+  if (!threadId) {
+    const threads = await t3ClientFactory(t3Bin()).listProjectThreads(projectPath);
+    const picked = pickCoordinatorThread(threads);
+    if (!picked?.threadId) {
+      throw new Error(
+        `No T3 Code coordinator thread found for ${projectPath}. Create one first or pass --thread <threadId>.`,
+      );
+    }
+    threadId = picked.threadId;
+  }
+
+  const logoSource = args.logo ? path.resolve(args.logo) : findProjectLogo(projectPath);
+  const logoUrl = logoSource
+    ? copyProjectLogo({ logoSourcePath: logoSource, targetId: id, publicDir })
+    : null;
+
+  const entry = {
+    id,
+    name,
+    ...(logoUrl ? { logoUrl } : {}),
+    description: `Check the ${name} Trello board for updates.`,
+    trelloUrl,
+    projectPath,
+    threadId,
+    everyMinutes: Number.isFinite(everyMinutes) && everyMinutes > 0 ? everyMinutes : 58,
+  };
+
+  saveTargetsFile(targetsFile, [...existing.filter((t) => t.id !== id), entry]);
+  return { id, name, trelloUrl, logoUrl };
 }

@@ -62,35 +62,45 @@ export function readCoordinatorLease(projectPath, everyMinutes, nowMs = Date.now
   }
 }
 
-/** @param {import('../types/internal.d.ts').ThreadSummary | null | undefined} thread @param {import('../types/internal.d.ts').CoordinatorLease | null | undefined} lease */
-export function summarizeThreadState(thread, lease) {
-  const status = String(thread?.status || "unknown");
-  const activeRunId = thread?.activeRunId || null;
-  const threadRunning = Boolean(activeRunId) || ACTIVE_THREAD_STATUSES.has(status);
-  const pendingTasks = Array.isArray(thread?.pendingBackgroundTasks)
-    ? thread.pendingBackgroundTasks
-    : [];
+/** What the thread has handed to others and still waits for. @param {import('../types/internal.d.ts').ThreadSummary | null | undefined} thread */
+function delegatedWork(thread) {
+  const pendingTaskCount = Array.isArray(thread?.pendingBackgroundTasks)
+    ? thread.pendingBackgroundTasks.length
+    : 0;
   const watchedPrCount = Array.isArray(thread?.pullRequests)
     ? thread.pullRequests.filter((pr) => pr && pr.watching === true).length
     : 0;
   const blockedOnThreadWait = Boolean(thread?.blockedOnThreadWait);
-  const waitingForInput =
-    Boolean(thread?.waitingForInput) || Number(thread?.pendingRequestCount || 0) > 0;
-  const leaseLive = Boolean(lease?.live);
+  return {
+    pendingTaskCount,
+    watchedPrCount,
+    blockedOnThreadWait,
+    any: pendingTaskCount > 0 || blockedOnThreadWait || watchedPrCount > 0,
+  };
+}
 
-  const hasDelegatedWork =
-    pendingTasks.length > 0 || blockedOnThreadWait || watchedPrCount > 0 || status === "waiting";
-  const busy = threadRunning || hasDelegatedWork || leaseLive;
+/** @param {import('../types/internal.d.ts').ThreadSummary | null | undefined} thread */
+function isWaitingForInput(thread) {
+  return Boolean(thread?.waitingForInput) || Number(thread?.pendingRequestCount || 0) > 0;
+}
+
+/** @param {import('../types/internal.d.ts').ThreadSummary | null | undefined} thread @param {import('../types/internal.d.ts').CoordinatorLease | null | undefined} lease */
+export function summarizeThreadState(thread, lease) {
+  const status = String(thread?.status || "unknown");
+  const threadRunning = Boolean(thread?.activeRunId) || ACTIVE_THREAD_STATUSES.has(status);
+  const delegated = delegatedWork(thread);
+  const leaseLive = Boolean(lease?.live);
+  const busy = threadRunning || delegated.any || status === "waiting" || leaseLive;
 
   return {
     status,
     latestRunId: thread?.latestRunId || null,
     updatedAt: thread?.updatedAt || null,
     threadRunning,
-    pendingTaskCount: pendingTasks.length,
-    watchedPrCount,
-    blockedOnThreadWait,
-    waitingForInput,
+    pendingTaskCount: delegated.pendingTaskCount,
+    watchedPrCount: delegated.watchedPrCount,
+    blockedOnThreadWait: delegated.blockedOnThreadWait,
+    waitingForInput: isWaitingForInput(thread),
     leaseLive,
     leaseStartedAt: lease?.startedAt || null,
     busy,

@@ -251,12 +251,6 @@ function nodeContent(stepState, num) {
 function getViewModel(target) {
   const isStartingLocally = state.pendingStartIds.has(target.id);
   const phase = isStartingLocally && target.phase === "idle" ? "starting" : target.phase;
-  const justFinished = state.justFinishedIds.has(target.id) && phase === "idle";
-  const cooldownMs =
-    target.cooldownUntil && phase === "idle"
-      ? Math.max(0, Date.parse(target.cooldownUntil) - Date.now())
-      : 0;
-  const cooldownSec = Math.ceil(cooldownMs / 1000);
 
   if (!target.hostOnline) {
     return {
@@ -269,7 +263,11 @@ function getViewModel(target) {
       justFinished: false,
     };
   }
+  return runViewModel(phase) || restViewModel(target, phase);
+}
 
+/** A card with a run under way, or null when nothing runs. @param {string} phase @returns {CardView | null} */
+function runViewModel(phase) {
   if (phase === "starting" || phase === "checking") {
     return {
       mode: "running",
@@ -298,25 +296,37 @@ function getViewModel(target) {
     };
   }
 
-  if (phase === "waiting_owner") {
-    const ownerLabel =
-      state.ownerName && state.ownerName.toLowerCase() !== "the owner"
-        ? `Waiting on ${state.ownerName}`
-        : "Waiting on owner";
-    return {
-      mode: "waiting",
-      phase,
-      tone: "waiting",
-      pillLabel: ownerLabel,
-      showFlow: true,
-      nodes: ["done", "active", "pending"],
-      segments: ["done", "pending"],
-      busy: false,
-      justFinished: false,
-    };
-  }
+  if (phase === "waiting_owner") return waitingViewModel(phase);
+  return null;
+}
 
-  if (justFinished) {
+/** @param {string} phase @returns {CardView} */
+function waitingViewModel(phase) {
+  const ownerLabel =
+    state.ownerName && state.ownerName.toLowerCase() !== "the owner"
+      ? `Waiting on ${state.ownerName}`
+      : "Waiting on owner";
+  return {
+    mode: "waiting",
+    phase,
+    tone: "waiting",
+    pillLabel: ownerLabel,
+    showFlow: true,
+    nodes: ["done", "active", "pending"],
+    segments: ["done", "pending"],
+    busy: false,
+    justFinished: false,
+  };
+}
+
+/** A card at rest: just finished, or idle. @param {TargetView} target @param {string} phase @returns {CardView} */
+function restViewModel(target, phase) {
+  const idle = phase === "idle";
+  const cooldownMs =
+    target.cooldownUntil && idle ? Math.max(0, Date.parse(target.cooldownUntil) - Date.now()) : 0;
+  const cooldownSec = Math.ceil(cooldownMs / 1000);
+
+  if (state.justFinishedIds.has(target.id) && idle) {
     const problem = target.lastOutcome === "failed" || target.lastOutcome === "interrupted";
     return {
       mode: "done",

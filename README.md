@@ -185,7 +185,7 @@ npm run register -- --remove --id acme
 
 ### Option 3: Manual `targets.json` + `SIGHUP`
 
-Edit `targets.json`, optionally place a `.svg` / `.png` / `.webp` logo in `public/logos/<id>.<ext>`, and reload:
+Edit `targets.json`, optionally place a `.svg` / `.png` / `.webp` logo in `public/logos/<id>.<ext>` (create the folder if it is not there), and reload:
 
 ```bash
 # Linux systemd
@@ -274,6 +274,8 @@ trello-trigger/
 │   ├── discover.mjs        # SCAN_DIRS trello.json discovery, logo copy, atomic 0600 writer
 │   ├── auth.mjs            # Cloudflare Access RS256 JWKS verifier + pruning rate limiter
 │   ├── otp.mjs             # Salted single-use 6-digit Email OTP manager
+│   ├── untrusted.mjs       # Reads fields of data from outside without trusting its shape
+│   ├── web-shared.mjs      # Values the server and the Worker both send (CSP, public PWA paths)
 │   └── notify.mjs          # Resend HTTPS + native Node TLS/STARTTLS SMTP email sender
 ├── worker/
 │   ├── index.mjs           # Cloudflare Edge Worker (Email OTP login, HMAC sessions, VPC proxy)
@@ -282,6 +284,7 @@ trello-trigger/
 ├── public/
 │   ├── index.html          # PWA shell with __BOOT_STATE__ SSR hydration & Manage sheet
 │   ├── app.js              # Vanilla ES module frontend (SSE, live timer, Manage drawer)
+│   ├── ui/tokens.css       # Design tokens
 │   ├── styles.css          # Flat light-mode CSS (zero gradients, zero inline styles)
 │   ├── sw.js               # Minimal pass-through Service Worker for PWA install
 │   ├── manifest.webmanifest
@@ -292,7 +295,11 @@ trello-trigger/
 │   ├── register-target.mjs # 1-command CLI to add/remove boards + SIGHUP hot-reload
 │   ├── install-systemd.sh  # Linux user service installer + trigger.json writer
 │   └── install-launchd.sh  # macOS LaunchAgent installer + trigger.json writer
+├── types/internal.d.ts     # Shared JSDoc types
 └── test/
+    ├── ui.test.mjs         # Page script: cards per phase, Manage toggle
+    ├── worker.test.mjs     # Edge Worker: sign-in, proxy, sessions
+    ├── performance/        # Response-time and page budget checks
     ├── discover.test.mjs   # Repo scanning, logo safety, 0600 atomic targets.json
     ├── otp.test.mjs        # Single-use OTP, expiry, anti-enumeration
     ├── server.test.mjs     # Strict CSP/zero-gradient checks, JWT, CSRF, admin RBAC, busy guard

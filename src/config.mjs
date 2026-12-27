@@ -109,60 +109,75 @@ export function validateTargets(rawTargets, { allowEmpty = true } = {}) {
     throw new Error("targets.json must contain a non-empty JSON array.");
   }
   const seen = new Set();
-  return rawTargets.map((rawEntry, index) => {
-    if (!rawEntry || typeof rawEntry !== "object") {
-      throw new Error(`Target at index ${index} must be an object.`);
-    }
-    const entry = asRecord(rawEntry);
-    const id = String(entry.id || "").trim();
-    if (!/^[a-z0-9][a-z0-9_-]{0,39}$/.test(id)) {
-      throw new Error(`Invalid target id "${id}" at index ${index}.`);
-    }
-    if (seen.has(id)) {
-      throw new Error(`Duplicate target id "${id}".`);
-    }
-    seen.add(id);
+  return rawTargets.map((rawEntry, index) => validateTarget(rawEntry, index, seen));
+}
 
-    const name = String(entry.name || "").trim();
-    const projectPath = String(entry.projectPath || "").trim();
-    const threadId = String(entry.threadId || "").trim();
-    const trelloUrl = String(entry.trelloUrl || "").trim();
+/** @param {unknown} rawEntry @param {number} index @param {Set<string>} seen ids already used */
+function validateTarget(rawEntry, index, seen) {
+  if (!rawEntry || typeof rawEntry !== "object") {
+    throw new Error(`Target at index ${index} must be an object.`);
+  }
+  const entry = asRecord(rawEntry);
+  const id = textOf(entry.id);
+  if (!/^[a-z0-9][a-z0-9_-]{0,39}$/.test(id)) {
+    throw new Error(`Invalid target id "${id}" at index ${index}.`);
+  }
+  if (seen.has(id)) {
+    throw new Error(`Duplicate target id "${id}".`);
+  }
+  seen.add(id);
 
-    if (!name || !projectPath || !threadId || !trelloUrl) {
-      throw new Error(`Target "${id}" requires name, projectPath, threadId, and trelloUrl.`);
-    }
+  const name = textOf(entry.name);
+  const projectPath = textOf(entry.projectPath);
+  const threadId = textOf(entry.threadId);
+  const trelloUrl = textOf(entry.trelloUrl);
 
-    let parsedUrl;
-    try {
-      parsedUrl = new URL(trelloUrl);
-    } catch {
-      throw new Error(`Target "${id}" has an invalid trelloUrl.`);
-    }
-    if (parsedUrl.protocol !== "https:" && parsedUrl.protocol !== "http:") {
-      throw new Error(`Target "${id}" trelloUrl must use http or https.`);
-    }
+  if (!name || !projectPath || !threadId || !trelloUrl) {
+    throw new Error(`Target "${id}" requires name, projectPath, threadId, and trelloUrl.`);
+  }
 
-    const logoUrl = String(entry.logoUrl || "").trim();
-    if (
-      logoUrl &&
-      (!/^\/logos\/[a-z0-9][a-z0-9_.-]{0,60}\.(svg|png|webp)$/i.test(logoUrl) ||
-        logoUrl.includes(".."))
-    ) {
-      throw new Error(`Target "${id}" logoUrl must be a safe /logos/ filename.`);
-    }
+  return {
+    id,
+    name,
+    trelloUrl: webUrl(id, trelloUrl),
+    logoUrl: logoPath(id, textOf(entry.logoUrl)),
+    description: textOf(entry.description),
+    projectPath: path.resolve(expandHome(projectPath)),
+    threadId,
+    everyMinutes: parsePositiveInt(entry.everyMinutes, 58),
+    prompt: String(entry.prompt || DEFAULT_MANUAL_PROMPT).trim(),
+  };
+}
 
-    return {
-      id,
-      name,
-      logoUrl: logoUrl || null,
-      description: String(entry.description || "").trim(),
-      trelloUrl: parsedUrl.toString(),
-      projectPath: path.resolve(expandHome(projectPath)),
-      threadId,
-      everyMinutes: parsePositiveInt(entry.everyMinutes, 58),
-      prompt: String(entry.prompt || DEFAULT_MANUAL_PROMPT).trim(),
-    };
-  });
+/** @param {unknown} value */
+function textOf(value) {
+  return String(value || "").trim();
+}
+
+/** @param {string} id @param {string} trelloUrl */
+function webUrl(id, trelloUrl) {
+  let parsedUrl;
+  try {
+    parsedUrl = new URL(trelloUrl);
+  } catch {
+    throw new Error(`Target "${id}" has an invalid trelloUrl.`);
+  }
+  if (parsedUrl.protocol !== "https:" && parsedUrl.protocol !== "http:") {
+    throw new Error(`Target "${id}" trelloUrl must use http or https.`);
+  }
+  return parsedUrl.toString();
+}
+
+/** @param {string} id @param {string} logoUrl */
+function logoPath(id, logoUrl) {
+  if (!logoUrl) return null;
+  if (
+    !/^\/logos\/[a-z0-9][a-z0-9_.-]{0,60}\.(svg|png|webp)$/i.test(logoUrl) ||
+    logoUrl.includes("..")
+  ) {
+    throw new Error(`Target "${id}" logoUrl must be a safe /logos/ filename.`);
+  }
+  return logoUrl;
 }
 
 /** @param {string} targetsFile @param {{ allowEmpty?: boolean }} [options] */
@@ -197,6 +212,37 @@ function resolveScanDirs(rawScanDirs, targets) {
   return Array.from(dirs);
 }
 
+/** The provider to send with, or null when none is set up. @param {string[]} to @param {string} resendApiKey @param {{ host: string, user: string, pass: string }} smtp */
+function emailProviderFor(to, resendApiKey, smtp) {
+  if (to.length === 0) return null;
+  if (resendApiKey) return "resend";
+  return smtp.host && smtp.user && smtp.pass ? "smtp" : null;
+}
+
+/** @param {Record<string, string | undefined>} merged */
+function emailSettings(merged) {
+  const to = parseList(merged.EMAIL_TO);
+  const resendApiKey = textOf(merged.RESEND_API_KEY);
+  const smtp = {
+    host: textOf(merged.SMTP_HOST),
+    port: parsePositiveInt(merged.SMTP_PORT, 465),
+    user: textOf(merged.SMTP_USER),
+    pass: textOf(merged.SMTP_PASS),
+  };
+  const provider = emailProviderFor(to, resendApiKey, smtp);
+  const defaultFrom = smtp.user
+    ? `Board Check <${smtp.user}>`
+    : "Board Check <onboarding@resend.dev>";
+  return {
+    enabled: Boolean(provider),
+    provider,
+    to,
+    from: textOf(merged.EMAIL_FROM) || defaultFrom,
+    resendApiKey,
+    smtp,
+  };
+}
+
 /** @param {{ rootDir?: string, env?: Record<string, string | undefined> }} [options] */
 export function loadConfig({ rootDir = process.cwd(), env = process.env } = {}) {
   const dotEnv = loadEnvFile(path.join(rootDir, ".env"));
@@ -205,21 +251,6 @@ export function loadConfig({ rootDir = process.cwd(), env = process.env } = {}) 
 
   const targetsFile = path.resolve(rootDir, merged.TARGETS_FILE || "./targets.json");
   const targets = loadTargetsFile(targetsFile, { allowEmpty: true });
-
-  const emailTo = parseList(merged.EMAIL_TO);
-  const emailFrom = String(merged.EMAIL_FROM || "").trim();
-  const resendApiKey = String(merged.RESEND_API_KEY || "").trim();
-  const smtpHost = String(merged.SMTP_HOST || "").trim();
-  const smtpPort = parsePositiveInt(merged.SMTP_PORT, 465);
-  const smtpUser = String(merged.SMTP_USER || "").trim();
-  const smtpPass = String(merged.SMTP_PASS || "").trim();
-
-  let emailProvider = null;
-  if (emailTo.length > 0 && resendApiKey) {
-    emailProvider = "resend";
-  } else if (emailTo.length > 0 && smtpHost && smtpUser && smtpPass) {
-    emailProvider = "smtp";
-  }
 
   const allowedEmails = parseList(merged.ALLOWED_EMAILS);
   const adminEmails = parseList(merged.ADMIN_EMAILS).map((e) => e.toLowerCase());
@@ -246,21 +277,28 @@ export function loadConfig({ rootDir = process.cwd(), env = process.env } = {}) 
     pollWatchedIdleMs: parsePositiveInt(merged.POLL_WATCHED_IDLE_MS ?? merged.POLL_IDLE_MS, 60000),
     settlePolls: parsePositiveInt(merged.SETTLE_POLLS, 2),
     startTimeoutMs: parsePositiveInt(merged.START_TIMEOUT_MS, 90000),
-    email: {
-      enabled: Boolean(emailProvider),
-      provider: emailProvider,
-      to: emailTo,
-      from:
-        emailFrom ||
-        (smtpUser ? `Board Check <${smtpUser}>` : "Board Check <onboarding@resend.dev>"),
-      resendApiKey,
-      smtp: {
-        host: smtpHost,
-        port: smtpPort,
-        user: smtpUser,
-        pass: smtpPass,
-      },
-    },
+    email: emailSettings(merged),
     targets,
   };
+}
+
+/**
+ * Reads `--name value` pairs into `args`. A token in `flags` takes no value.
+ * @param {string[]} argv @param {Record<string, unknown>} args @param {Record<string, (args: Record<string, unknown>) => void>} flags
+ */
+export function readCliArgs(argv, args, flags) {
+  for (let i = 0; i < argv.length; i += 1) {
+    const token = argv[i];
+    if (Object.hasOwn(flags, token)) {
+      flags[token](args);
+    } else if (token.startsWith("--")) {
+      const key = token.slice(2);
+      const val = argv[i + 1];
+      if (val === undefined || val.startsWith("--")) {
+        throw new Error(`Missing value for --${key}`);
+      }
+      args[key] = val;
+      i += 1;
+    }
+  }
 }

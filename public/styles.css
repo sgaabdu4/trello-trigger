@@ -25,7 +25,7 @@ body {
 .page {
   max-width: 540px;
   margin: 0 auto;
-  padding: max(36px, env(safe-area-inset-top)) 18px
+  padding: max(36px, env(safe-area-inset-top)) var(--space-lg)
     max(44px, env(safe-area-inset-bottom));
 }
 
@@ -61,7 +61,7 @@ body {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: var(--space-md);
   margin-bottom: 22px;
 }
 
@@ -95,7 +95,7 @@ body {
   background-color: var(--surface);
   border: 1px solid var(--border-strong);
   border-radius: 999px;
-  padding: 6px 12px;
+  padding: 6px var(--space-md);
   color: var(--ink);
   font: inherit;
   font-size: 12.5px;
@@ -129,7 +129,7 @@ body {
   background-color: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
-  padding: 20px;
+  padding: var(--space-xl);
   box-shadow: var(--shadow-card);
   transition:
     border-color 280ms var(--ease-spring),
@@ -166,13 +166,13 @@ body {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: var(--space-md);
 }
 
 .card-title-row {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: var(--space-md);
   min-width: 0;
 }
 
@@ -219,7 +219,7 @@ body {
 .header-right {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-sm);
   flex-shrink: 0;
 }
 
@@ -329,7 +329,7 @@ body {
 
 /* Borderless 3-column connected stepper */
 .flow-steps {
-  margin-top: 20px;
+  margin-top: var(--space-xl);
   margin-bottom: 4px;
   display: grid;
   grid-template-columns: repeat(3, 1fr);
@@ -353,7 +353,7 @@ body {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-sm);
 }
 
 .flow-node {
@@ -507,7 +507,7 @@ body {
 
 .error-banner {
   margin-top: 14px;
-  padding: 10px 12px;
+  padding: 10px var(--space-md);
   border-radius: var(--radius-md);
   background-color: var(--error-bg);
   border: 1px solid var(--error-border);
@@ -518,7 +518,7 @@ body {
 
 /* Tactile Card Actions */
 .card-actions {
-  margin-top: 18px;
+  margin-top: var(--space-lg);
   display: flex;
   align-items: center;
   gap: 10px;
@@ -527,7 +527,7 @@ body {
 .primary-btn {
   flex: 1;
   min-height: 46px;
-  padding: 0 18px;
+  padding: 0 var(--space-lg);
   border-radius: var(--radius-md);
   border: 1px solid var(--ink);
   background-color: var(--ink);
@@ -540,7 +540,7 @@ body {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 8px;
+  gap: var(--space-sm);
   cursor: pointer;
   transition:
     transform 200ms var(--ease-bounce),
@@ -644,7 +644,7 @@ body {
   align-items: center;
   justify-content: center;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: var(--space-sm);
   font-size: 12px;
   color: var(--ink-muted);
 }
@@ -713,7 +713,7 @@ body {
   width: min(380px, calc(100vw - 32px));
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: var(--space-sm);
   z-index: 50;
   pointer-events: none;
 }
@@ -774,7 +774,7 @@ body {
 /* Empty state */
 .empty-card {
   text-align: center;
-  padding: 28px 20px;
+  padding: 28px var(--space-xl);
 }
 
 .empty-title {
@@ -791,7 +791,7 @@ body {
   background-color: rgba(20, 20, 19, 0.32);
   display: grid;
   place-items: center;
-  padding: 18px;
+  padding: var(--space-lg);
   z-index: 40;
   animation: backdropIn 180ms ease;
 }
@@ -833,8 +833,8 @@ body {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  padding: 16px 18px;
+  gap: var(--space-md);
+  padding: 16px var(--space-lg);
   border-bottom: 1px solid var(--border);
 }
 
@@ -848,14 +848,14 @@ body {
 .sheet-actions {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-sm);
 }
 
 .sheet-btn {
   background-color: var(--surface);
   border: 1px solid var(--border-strong);
   border-radius: 999px;
-  padding: 5px 12px;
+  padding: 5px var(--space-md);
   color: var(--ink);
   font: inherit;
   font-size: 12.5px;
@@ -877,7 +877,7 @@ body {
 }
 
 .manage-list {
-  padding: 12px 18px 18px;
+  padding: var(--space-md) var(--space-lg) var(--space-lg);
   overflow-y: auto;
   display: flex;
   flex-direction: column;
@@ -885,7 +885,7 @@ body {
 }
 
 .manage-empty {
-  padding: 20px 6px;
+  padding: var(--space-xl) 6px;
   text-align: center;
   font-size: 13.5px;
   color: var(--ink-secondary);
@@ -895,8 +895,8 @@ body {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  padding: 12px 14px;
+  gap: var(--space-md);
+  padding: var(--space-md) 14px;
   border-radius: var(--radius-md);
   border: 1px solid var(--border);
   background-color: var(--bg);
@@ -930,7 +930,7 @@ body {
 .toggle-btn {
   min-width: 82px;
   height: 34px;
-  padding: 0 12px;
+  padding: 0 var(--space-md);
   border-radius: 999px;
   border: 1px solid var(--border-strong);
   background-color: var(--surface);

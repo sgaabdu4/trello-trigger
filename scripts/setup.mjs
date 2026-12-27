@@ -5,16 +5,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { loadTargetsFile, parseDotEnv, resolveT3Bin } from "../src/config.mjs";
-import {
-  copyProjectLogo,
-  findProjectLogo,
-  formatDisplayName,
-  pickCoordinatorThread,
-  readTrelloConfig,
-  saveTargetsFile,
-  slugifyProjectId,
-} from "../src/discover.mjs";
+import { loadTargetsFile, parseDotEnv, readCliArgs, resolveT3Bin } from "../src/config.mjs";
+import { registerProject, saveTargetsFile } from "../src/discover.mjs";
 import { createT3Client } from "../src/t3.mjs";
 
 /** @typedef {import('../types/internal.d.ts').SetupArgs} SetupArgs */
@@ -26,24 +18,20 @@ const defaultRootDir = path.resolve(__dirname, "..");
 export function parseSetupArgs(argv) {
   /** @type {SetupArgs & Record<string, string | boolean | undefined>} */
   const args = { installService: true, json: false };
-  for (let i = 0; i < argv.length; i += 1) {
-    const token = argv[i];
-    if (token === "--help" || token === "-h") {
-      args.help = true;
-    } else if (token === "--no-service") {
-      args.installService = false;
-    } else if (token === "--json") {
-      args.json = true;
-    } else if (token.startsWith("--")) {
-      const key = token.slice(2);
-      const val = argv[i + 1];
-      if (val === undefined || val.startsWith("--")) {
-        throw new Error(`Missing value for --${key}`);
-      }
-      args[key] = val;
-      i += 1;
-    }
-  }
+  readCliArgs(argv, args, {
+    "--help": (found) => {
+      found.help = true;
+    },
+    "-h": (found) => {
+      found.help = true;
+    },
+    "--no-service": (found) => {
+      found.installService = false;
+    },
+    "--json": (found) => {
+      found.json = true;
+    },
+  });
   return args;
 }
 
@@ -127,6 +115,97 @@ function writeSecretFileAtomic(filePath, content) {
   fs.renameSync(tmpPath, filePath);
 }
 
+/** Settings with a fixed default: a value already in `.env` wins. */
+const KEPT_DEFAULTS = {
+  HOST: "127.0.0.1",
+  TARGETS_FILE: "./targets.json",
+  REQUIRE_ORIGIN_TOKEN: "true",
+  REQUIRE_CF_ACCESS: "false",
+  COOLDOWN_SECONDS: "60",
+  POLL_ACTIVE_MS: "6000",
+  POLL_WATCHED_IDLE_MS: "60000",
+  SETTLE_POLLS: "2",
+  START_TIMEOUT_MS: "90000",
+};
+
+/** Settings written only when an option or `.env` gives them. */
+const OPTIONAL_SETTINGS = [
+  ["T3_BIN", "t3-bin"],
+  ["SMTP_HOST", "smtp-host"],
+  ["SMTP_PORT", "smtp-port"],
+  ["SMTP_USER", "smtp-user"],
+];
+
+/** @param {SetupArgs} args @param {Record<string, string | undefined>} existingEnv */
+function readRecipients(args, existingEnv) {
+  const admins = args["admin-emails"] ?? existingEnv.ADMIN_EMAILS ?? "";
+  const allowed = args["allowed-emails"] ?? existingEnv.ALLOWED_EMAILS ?? admins;
+  const to = args["email-to"] ?? existingEnv.EMAIL_TO ?? allowed;
+  return { ADMIN_EMAILS: admins, ALLOWED_EMAILS: allowed, EMAIL_TO: to };
+}
+
+/** A secret from the file of an option, else the one already in `.env`. @param {string | undefined} filePath @param {string | undefined} kept @param {string} label */
+function secretSetting(filePath, kept, label) {
+  return filePath ? readSecretFile(filePath, label) : kept || "";
+}
+
+/** @param {SetupArgs} args @param {Record<string, string | undefined>} existingEnv */
+function chosenSettings(args, existingEnv) {
+  const projectParent = args.project ? path.dirname(path.resolve(args.project)) : "";
+  return {
+    PORT: args.port || existingEnv.PORT || "4321",
+    APP_URL: args["app-url"] ?? existingEnv.APP_URL ?? "",
+    OWNER_NAME: args["owner-name"] || existingEnv.OWNER_NAME || "the owner",
+    SCAN_DIRS: args["scan-dirs"] ?? existingEnv.SCAN_DIRS ?? projectParent,
+    EMAIL_FROM: args["email-from"] ?? existingEnv.EMAIL_FROM ?? "",
+  };
+}
+
+/** The content of the new `.env`. Settings that setup does not know are kept. @param {SetupArgs & Record<string, any>} args @param {Record<string, string | undefined>} existingEnv */
+function mergeEnv(args, existingEnv) {
+  const resendApiKey = secretSetting(
+    args["resend-key-file"],
+    existingEnv.RESEND_API_KEY,
+    "Resend API key",
+  );
+  const smtpPass = secretSetting(args["smtp-pass-file"], existingEnv.SMTP_PASS, "SMTP password");
+
+  /** @type {Record<string, string | undefined>} */
+  const mergedEnv = {
+    ...chosenSettings(args, existingEnv),
+    ...readRecipients(args, existingEnv),
+    ORIGIN_SHARED_SECRET:
+      existingEnv.ORIGIN_SHARED_SECRET || crypto.randomBytes(32).toString("hex"),
+  };
+  for (const [key, fallback] of Object.entries(KEPT_DEFAULTS)) {
+    mergedEnv[key] = existingEnv[key] || fallback;
+  }
+  for (const [key, flag] of OPTIONAL_SETTINGS) {
+    const value = args[flag] || existingEnv[key];
+    if (value) mergedEnv[key] = value;
+  }
+  if (resendApiKey) mergedEnv.RESEND_API_KEY = resendApiKey;
+  if (smtpPass) mergedEnv.SMTP_PASS = smtpPass;
+  for (const [key, value] of Object.entries(existingEnv)) {
+    if (!(key in mergedEnv)) mergedEnv[key] = value;
+  }
+  return mergedEnv;
+}
+
+/** @param {Record<string, string | undefined>} env */
+function emailIsConfigured(env) {
+  const canSend = env.RESEND_API_KEY || (env.SMTP_HOST && env.SMTP_USER && env.SMTP_PASS);
+  return Boolean(env.EMAIL_TO && canSend);
+}
+
+/** The service installer for this kind of host, if the project has one. @param {string} rootDir @param {NodeJS.Platform} platform */
+function serviceScriptFor(rootDir, platform) {
+  const name = { linux: "install-systemd.sh", darwin: "install-launchd.sh" }[String(platform)];
+  if (!name) return null;
+  const script = path.join(rootDir, "scripts", name);
+  return fs.existsSync(script) ? script : null;
+}
+
 /** @param {import('../types/internal.d.ts').RunSetupOptions} options */
 export async function runSetup({
   args,
@@ -138,68 +217,8 @@ export async function runSetup({
   },
 }) {
   const envFile = path.join(rootDir, ".env");
-  const publicDir = path.join(rootDir, "public");
   const existingEnv = fs.existsSync(envFile) ? parseDotEnv(fs.readFileSync(envFile, "utf8")) : {};
-
-  const resendApiKey = args["resend-key-file"]
-    ? readSecretFile(args["resend-key-file"], "Resend API key")
-    : existingEnv.RESEND_API_KEY || "";
-  const smtpPass = args["smtp-pass-file"]
-    ? readSecretFile(args["smtp-pass-file"], "SMTP password")
-    : existingEnv.SMTP_PASS || "";
-
-  const adminEmails = args["admin-emails"] ?? existingEnv.ADMIN_EMAILS ?? "";
-  const allowedEmails = args["allowed-emails"] ?? existingEnv.ALLOWED_EMAILS ?? adminEmails;
-  const emailTo = args["email-to"] ?? existingEnv.EMAIL_TO ?? allowedEmails;
-
-  const originSecret = existingEnv.ORIGIN_SHARED_SECRET || crypto.randomBytes(32).toString("hex");
-  const generatedOriginSecret = !existingEnv.ORIGIN_SHARED_SECRET;
-
-  /** @type {Record<string, string | undefined>} */
-  const mergedEnv = {
-    HOST: existingEnv.HOST || "127.0.0.1",
-    PORT: args.port || existingEnv.PORT || "4321",
-    TARGETS_FILE: existingEnv.TARGETS_FILE || "./targets.json",
-    ...(args["t3-bin"] || existingEnv.T3_BIN
-      ? { T3_BIN: args["t3-bin"] || existingEnv.T3_BIN }
-      : {}),
-    APP_URL: args["app-url"] ?? existingEnv.APP_URL ?? "",
-    OWNER_NAME: args["owner-name"] || existingEnv.OWNER_NAME || "the owner",
-    REQUIRE_ORIGIN_TOKEN: existingEnv.REQUIRE_ORIGIN_TOKEN || "true",
-    ORIGIN_SHARED_SECRET: originSecret,
-    ALLOWED_EMAILS: allowedEmails,
-    ADMIN_EMAILS: adminEmails,
-    SCAN_DIRS:
-      args["scan-dirs"] ??
-      existingEnv.SCAN_DIRS ??
-      (args.project ? path.dirname(path.resolve(args.project)) : ""),
-    REQUIRE_CF_ACCESS: existingEnv.REQUIRE_CF_ACCESS || "false",
-    COOLDOWN_SECONDS: existingEnv.COOLDOWN_SECONDS || "60",
-    EMAIL_TO: emailTo,
-    EMAIL_FROM: args["email-from"] ?? existingEnv.EMAIL_FROM ?? "",
-    ...(resendApiKey ? { RESEND_API_KEY: resendApiKey } : {}),
-    ...(args["smtp-host"] || existingEnv.SMTP_HOST
-      ? { SMTP_HOST: args["smtp-host"] || existingEnv.SMTP_HOST }
-      : {}),
-    ...(args["smtp-port"] || existingEnv.SMTP_PORT
-      ? { SMTP_PORT: args["smtp-port"] || existingEnv.SMTP_PORT }
-      : {}),
-    ...(args["smtp-user"] || existingEnv.SMTP_USER
-      ? { SMTP_USER: args["smtp-user"] || existingEnv.SMTP_USER }
-      : {}),
-    ...(smtpPass ? { SMTP_PASS: smtpPass } : {}),
-    POLL_ACTIVE_MS: existingEnv.POLL_ACTIVE_MS || "6000",
-    POLL_WATCHED_IDLE_MS: existingEnv.POLL_WATCHED_IDLE_MS || "60000",
-    SETTLE_POLLS: existingEnv.SETTLE_POLLS || "2",
-    START_TIMEOUT_MS: existingEnv.START_TIMEOUT_MS || "90000",
-  };
-
-  for (const [k, v] of Object.entries(existingEnv)) {
-    if (!(k in mergedEnv)) {
-      mergedEnv[k] = v;
-    }
-  }
-
+  const mergedEnv = mergeEnv(args, existingEnv);
   writeSecretFileAtomic(envFile, serializeEnv(mergedEnv));
 
   const targetsFile = path.resolve(rootDir, mergedEnv.TARGETS_FILE || "./targets.json");
@@ -210,69 +229,21 @@ export async function runSetup({
     saveTargetsFile(targetsFile, []);
   }
 
-  let registeredTarget = null;
-  if (args.project) {
-    const projectPath = path.resolve(args.project);
-    if (!fs.existsSync(projectPath)) {
-      throw new Error(`Project path not found: ${projectPath}`);
-    }
-    const trello = readTrelloConfig(projectPath);
-    const trelloUrl = args.board || trello?.trelloUrl;
-    if (!trelloUrl) {
-      throw new Error(`No Trello board URL found in ${projectPath}/trello.json (pass --board).`);
-    }
+  const registeredTarget = args.project
+    ? await registerProject({
+        args,
+        projectPath: path.resolve(args.project),
+        existing: existingTargets,
+        targetsFile,
+        publicDir: path.join(rootDir, "public"),
+        t3Bin: () => resolveT3Bin(mergedEnv.T3_BIN),
+        t3ClientFactory,
+      })
+    : null;
 
-    const dirName = path.basename(projectPath);
-    const id = String(args.id || slugifyProjectId(dirName)).trim();
-    const name = String(args.name || formatDisplayName(dirName)).trim();
-    const everyMinutes = Number.parseInt(String(args.every || trello?.everyMinutes || 58), 10);
-
-    let threadId = args.thread ? String(args.thread).trim() : "";
-    if (!threadId) {
-      const t3Client = t3ClientFactory(resolveT3Bin(mergedEnv.T3_BIN));
-      const threads = await t3Client.listProjectThreads(projectPath);
-      const picked = pickCoordinatorThread(threads);
-      if (!picked?.threadId) {
-        throw new Error(
-          `No T3 Code coordinator thread found for ${projectPath}. Create one first or pass --thread <threadId>.`,
-        );
-      }
-      threadId = picked.threadId;
-    }
-
-    const logoSource = args.logo ? path.resolve(args.logo) : findProjectLogo(projectPath);
-    const logoUrl = logoSource
-      ? copyProjectLogo({ logoSourcePath: logoSource, targetId: id, publicDir })
-      : null;
-
-    const entry = {
-      id,
-      name,
-      ...(logoUrl ? { logoUrl } : {}),
-      description: `Check the ${name} Trello board for updates.`,
-      trelloUrl,
-      projectPath,
-      threadId,
-      everyMinutes: Number.isFinite(everyMinutes) && everyMinutes > 0 ? everyMinutes : 58,
-    };
-
-    const nextTargets = [...existingTargets.filter((t) => t.id !== id), entry];
-    saveTargetsFile(targetsFile, nextTargets);
-    registeredTarget = { id, name, trelloUrl, logoUrl };
-  }
-
-  let serviceInstalled = false;
-  let serviceScript = null;
-  if (args.installService) {
-    if (platform === "linux") {
-      serviceScript = path.join(rootDir, "scripts", "install-systemd.sh");
-    } else if (platform === "darwin") {
-      serviceScript = path.join(rootDir, "scripts", "install-launchd.sh");
-    }
-    if (serviceScript && fs.existsSync(serviceScript)) {
-      runServiceScript(serviceScript);
-      serviceInstalled = true;
-    }
+  const serviceScript = args.installService ? serviceScriptFor(rootDir, platform) : null;
+  if (serviceScript) {
+    runServiceScript(serviceScript);
   }
 
   return {
@@ -280,12 +251,10 @@ export async function runSetup({
     appDir: rootDir,
     envFile,
     targetsFile,
-    generatedOriginSecret,
-    emailConfigured: Boolean(
-      emailTo && (resendApiKey || (mergedEnv.SMTP_HOST && mergedEnv.SMTP_USER && smtpPass)),
-    ),
+    generatedOriginSecret: !existingEnv.ORIGIN_SHARED_SECRET,
+    emailConfigured: emailIsConfigured(mergedEnv),
     registeredTarget,
-    serviceInstalled,
+    serviceInstalled: Boolean(serviceScript),
     triggerDescriptor: path.join(os.homedir(), ".config", "trello-coordinator", "trigger.json"),
   };
 }

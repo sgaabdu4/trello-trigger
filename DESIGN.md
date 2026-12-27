@@ -10,7 +10,7 @@ layout: { content_max: 540px, list: card, detail: dialog, form: dialog }
 
 ## Overview
 
-Board Check uses a calm, strictly flat, light-mode aesthetic inspired by clean utility tools—warm paper background (`#F8F7F4`), crisp white cards (`#FFFFFF`), muted warm borders (`#E7E5DE`), and dark ink (`#141413`). Design tokens live in `public/ui/tokens.css`, and the shared inventory is tracked in [UI-LIBRARY.md](UI-LIBRARY.md). Every asset conforms to strict CSP (`style-src 'self'`) with zero inline `style=` attributes and zero CSS or SVG gradients.
+Board Check uses a calm, strictly flat, light-mode aesthetic inspired by clean utility tools—warm paper background (`#F8F7F4`), crisp white cards (`#FFFFFF`), muted warm borders (`#E7E5DE`), and dark ink (`#141413`). Design tokens live in `public/ui/tokens.css`. Every asset conforms to strict CSP (`style-src 'self'`) with zero inline `style=` attributes and zero CSS or SVG gradients.
 
 ## Components
 

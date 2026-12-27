@@ -2,6 +2,13 @@ import crypto from "node:crypto";
 import { asRecord } from "./untrusted.mjs";
 
 /** @typedef {crypto.webcrypto.JsonWebKey & { kid?: unknown }} SigningKey */
+/** @typedef {{ ok: false, statusCode: number, error: string }} Refusal */
+/** @typedef {{ ok: true, email: string | null } | Refusal} Verdict */
+
+/** @param {string} error @returns {Refusal} */
+function refuse(error, statusCode = 401) {
+  return { ok: false, statusCode, error };
+}
 
 /** @param {string} str */
 function base64UrlDecode(str) {
@@ -87,134 +94,81 @@ export function createCfAccessVerifier({
     );
   }
 
+  /** @param {string} jwt */
+  async function signedPayload(jwt) {
+    const { header, payload, signature, signingInput } = parseJwtParts(jwt);
+    if (header.alg !== "RS256") {
+      return refuse("Unsupported token algorithm.");
+    }
+    let jwk = findKey(await fetchJwks(false), header.kid);
+    if (!jwk) {
+      jwk = findKey(await fetchJwks(true), header.kid);
+    }
+    if (!jwk) {
+      return refuse("Unknown signing key.");
+    }
+    const publicKey = crypto.createPublicKey({ key: jwk, format: "jwk" });
+    if (!crypto.verify("RSA-SHA256", signingInput, publicKey, signature)) {
+      return refuse("Invalid access token signature.");
+    }
+    return { ok: /** @type {const} */ (true), payload };
+  }
+
+  /** The first claim that the token fails, or null. @param {Record<string, unknown>} payload */
+  function claimFault(payload) {
+    const nowSec = Math.floor(now() / 1000);
+    if (typeof payload.exp !== "number" || payload.exp <= nowSec - 30) {
+      return "Access token expired.";
+    }
+    if (typeof payload.nbf === "number" && payload.nbf > nowSec + 30) {
+      return "Access token not yet valid.";
+    }
+    if (payload.iss !== expectedIssuer) {
+      return "Invalid token issuer.";
+    }
+    const audList = Array.isArray(payload.aud) ? payload.aud : [payload.aud];
+    return audList.includes(aud) ? null : "Invalid token audience.";
+  }
+
+  /** Full cryptographic verification of the Access token. @param {string} jwt @param {string} headerEmail @returns {Promise<Verdict>} */
+  async function verifyToken(jwt, headerEmail) {
+    const signed = await signedPayload(jwt);
+    if (!signed.ok) return signed;
+    const fault = claimFault(signed.payload);
+    if (fault) return refuse(fault);
+    const email = String(signed.payload.email || headerEmail || "").trim();
+    if (!email) return refuse("Token missing user email.");
+    if (!isEmailAllowed(email)) return refuse("Your account is not authorized.", 403);
+    return { ok: true, email };
+  }
+
   return {
     jwtEnabled: Boolean(cleanDomain && aud),
 
-    /** @param {Pick<import('node:http').IncomingMessage, 'headers'>} req @param {{ requireCfAccess?: boolean }} [options] @returns {Promise<{ ok: true, email: string | null } | { ok: false, statusCode: number, error: string }>} */
+    /** @param {Pick<import('node:http').IncomingMessage, 'headers'>} req @param {{ requireCfAccess?: boolean }} [options] @returns {Promise<Verdict>} */
     async verifyRequest(req, { requireCfAccess = false } = {}) {
       const headerEmail = String(req.headers["cf-access-authenticated-user-email"] || "").trim();
 
       if (!requireCfAccess) {
         if (headerEmail && !isEmailAllowed(headerEmail)) {
-          return { ok: false, statusCode: 403, error: "Email is not allowed." };
+          return refuse("Email is not allowed.", 403);
         }
         return { ok: true, email: headerEmail || null };
       }
 
-      // Full cryptographic verification when CF_ACCESS_TEAM_DOMAIN + CF_ACCESS_AUD are set
       if (cleanDomain && aud) {
         const jwt = String(req.headers["cf-access-jwt-assertion"] || "").trim();
-        if (!jwt) {
-          return {
-            ok: false,
-            statusCode: 401,
-            error: "Cloudflare Access authentication is required.",
-          };
-        }
+        if (!jwt) return refuse("Cloudflare Access authentication is required.");
         try {
-          const { header, payload, signature, signingInput } = parseJwtParts(jwt);
-          if (header.alg !== "RS256") {
-            return {
-              ok: false,
-              statusCode: 401,
-              error: "Unsupported token algorithm.",
-            };
-          }
-          let keys = await fetchJwks(false);
-          let jwk = findKey(keys, header.kid);
-          if (!jwk) {
-            keys = await fetchJwks(true);
-            jwk = findKey(keys, header.kid);
-          }
-          if (!jwk) {
-            return {
-              ok: false,
-              statusCode: 401,
-              error: "Unknown signing key.",
-            };
-          }
-
-          const publicKey = crypto.createPublicKey({ key: jwk, format: "jwk" });
-          const validSig = crypto.verify("RSA-SHA256", signingInput, publicKey, signature);
-          if (!validSig) {
-            return {
-              ok: false,
-              statusCode: 401,
-              error: "Invalid access token signature.",
-            };
-          }
-
-          const nowSec = Math.floor(now() / 1000);
-          if (typeof payload.exp !== "number" || payload.exp <= nowSec - 30) {
-            return {
-              ok: false,
-              statusCode: 401,
-              error: "Access token expired.",
-            };
-          }
-          if (typeof payload.nbf === "number" && payload.nbf > nowSec + 30) {
-            return {
-              ok: false,
-              statusCode: 401,
-              error: "Access token not yet valid.",
-            };
-          }
-          if (payload.iss !== expectedIssuer) {
-            return {
-              ok: false,
-              statusCode: 401,
-              error: "Invalid token issuer.",
-            };
-          }
-          const audList = Array.isArray(payload.aud) ? payload.aud : [payload.aud];
-          if (!audList.includes(aud)) {
-            return {
-              ok: false,
-              statusCode: 401,
-              error: "Invalid token audience.",
-            };
-          }
-
-          const email = String(payload.email || headerEmail || "").trim();
-          if (!email) {
-            return {
-              ok: false,
-              statusCode: 401,
-              error: "Token missing user email.",
-            };
-          }
-          if (!isEmailAllowed(email)) {
-            return {
-              ok: false,
-              statusCode: 403,
-              error: "Your account is not authorized.",
-            };
-          }
-          return { ok: true, email };
+          return await verifyToken(jwt, headerEmail);
         } catch {
-          return {
-            ok: false,
-            statusCode: 401,
-            error: "Could not verify Cloudflare Access token.",
-          };
+          return refuse("Could not verify Cloudflare Access token.");
         }
       }
 
       // Header-only fallback when teamDomain/aud are not yet populated
-      if (!headerEmail) {
-        return {
-          ok: false,
-          statusCode: 401,
-          error: "Cloudflare Access authentication is required.",
-        };
-      }
-      if (!isEmailAllowed(headerEmail)) {
-        return {
-          ok: false,
-          statusCode: 403,
-          error: "Your account is not authorized.",
-        };
-      }
+      if (!headerEmail) return refuse("Cloudflare Access authentication is required.");
+      if (!isEmailAllowed(headerEmail)) return refuse("Your account is not authorized.", 403);
       return { ok: true, email: headerEmail };
     },
   };
