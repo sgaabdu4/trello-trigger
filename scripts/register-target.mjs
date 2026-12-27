@@ -3,16 +3,8 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { isDirectExecution, loadConfig, loadTargetsFile } from "../src/config.mjs";
-import {
-  copyProjectLogo,
-  findProjectLogo,
-  formatDisplayName,
-  pickCoordinatorThread,
-  readTrelloConfig,
-  saveTargetsFile,
-  slugifyProjectId,
-} from "../src/discover.mjs";
+import { isDirectExecution, loadConfig, loadTargetsFile, readCliArgs } from "../src/config.mjs";
+import { registerProject, saveTargetsFile, slugifyProjectId } from "../src/discover.mjs";
 import { createT3Client } from "../src/t3.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -24,22 +16,17 @@ const defaultRootDir = path.resolve(__dirname, "..");
 export function parseRegisterArgs(argv) {
   /** @type {RegisterArgs} */
   const args = {};
-  for (let i = 0; i < argv.length; i += 1) {
-    const token = argv[i];
-    if (token === "--remove") {
-      args.remove = true;
-    } else if (token === "--help" || token === "-h") {
-      args.help = true;
-    } else if (token.startsWith("--")) {
-      const key = token.slice(2);
-      const val = argv[i + 1];
-      if (val === undefined || val.startsWith("--")) {
-        throw new Error(`Missing value for --${key}`);
-      }
-      args[key] = val;
-      i += 1;
-    }
-  }
+  readCliArgs(argv, args, {
+    "--remove": (found) => {
+      found.remove = true;
+    },
+    "--help": (found) => {
+      found.help = true;
+    },
+    "-h": (found) => {
+      found.help = true;
+    },
+  });
   return args;
 }
 
@@ -61,7 +48,18 @@ function signalRunningServer() {
   }
 }
 
-/** @param {import('../types/internal.d.ts').RunRegisterOptions} options */
+/** @param {RegisterArgs} args @param {Array<{ id: string }>} existing @param {string} targetsFile @param {() => boolean} signalServer */
+function removeTarget(args, existing, targetsFile, signalServer) {
+  const id = String(args.id || slugifyProjectId(path.basename(path.resolve(args.project || ""))));
+  const next = existing.filter((t) => t.id !== id);
+  if (next.length === existing.length) {
+    return { ok: true, action: "noop", id };
+  }
+  saveTargetsFile(targetsFile, next);
+  return { ok: true, action: "removed", id, hotReloaded: signalServer() };
+}
+
+/** @param {import('../types/internal.d.ts').RunRegisterOptions} options @returns {Promise<{ ok: boolean, action: string, id: string, name?: string, trelloUrl?: string, logoUrl?: string | null, hotReloaded?: boolean }>} */
 export async function runRegister({
   args,
   rootDir = defaultRootDir,
@@ -69,84 +67,27 @@ export async function runRegister({
   t3ClientFactory = (t3Bin) => createT3Client({ t3Bin }),
   signalServer = signalRunningServer,
 }) {
-  const publicDir = path.join(rootDir, "public");
   const config = loadConfig({ rootDir, env });
   const existing = fs.existsSync(config.targetsFile)
     ? loadTargetsFile(config.targetsFile, { allowEmpty: true })
     : [];
 
   if (args.remove) {
-    const id = String(args.id || slugifyProjectId(path.basename(path.resolve(args.project || ""))));
-    const next = existing.filter((/** @type {{ id: string }} */ t) => t.id !== id);
-    if (next.length === existing.length) {
-      return { ok: true, action: "noop", id };
-    }
-    saveTargetsFile(config.targetsFile, next);
-    const reloaded = signalServer();
-    return { ok: true, action: "removed", id, hotReloaded: reloaded };
+    return removeTarget(args, existing, config.targetsFile, signalServer);
   }
-
   if (!args.project) {
     throw new Error("Missing required option: --project <repo-path>");
   }
-  const projectPath = path.resolve(args.project);
-  if (!fs.existsSync(projectPath)) {
-    throw new Error(`Project path not found: ${projectPath}`);
-  }
-
-  const trello = readTrelloConfig(projectPath);
-  const trelloUrl = args.board || trello?.trelloUrl;
-  if (!trelloUrl) {
-    throw new Error(`No Trello board URL found in ${projectPath}/trello.json (pass --board).`);
-  }
-
-  const dirName = path.basename(projectPath);
-  const id = String(args.id || slugifyProjectId(dirName)).trim();
-  const name = String(args.name || formatDisplayName(dirName)).trim();
-  const everyMinutes = Number.parseInt(String(args.every || trello?.everyMinutes || 58), 10);
-
-  let threadId = args.thread ? String(args.thread).trim() : "";
-  if (!threadId) {
-    const t3Client = t3ClientFactory(config.t3Bin);
-    const threads = await t3Client.listProjectThreads(projectPath);
-    const picked = pickCoordinatorThread(threads);
-    if (!picked?.threadId) {
-      throw new Error(
-        `No T3 Code coordinator thread found for ${projectPath}. Create one first or pass --thread <threadId>.`,
-      );
-    }
-    threadId = picked.threadId;
-  }
-
-  const logoSource = args.logo ? path.resolve(args.logo) : findProjectLogo(projectPath);
-  const logoUrl = logoSource
-    ? copyProjectLogo({ logoSourcePath: logoSource, targetId: id, publicDir })
-    : null;
-
-  const entry = {
-    id,
-    name,
-    ...(logoUrl ? { logoUrl } : {}),
-    description: `Check the ${name} Trello board for updates.`,
-    trelloUrl,
-    projectPath,
-    threadId,
-    everyMinutes: Number.isFinite(everyMinutes) && everyMinutes > 0 ? everyMinutes : 58,
-  };
-
-  const next = [...existing.filter((/** @type {{ id: string }} */ t) => t.id !== id), entry];
-  saveTargetsFile(config.targetsFile, next);
-  const reloaded = signalServer();
-
-  return {
-    ok: true,
-    action: "registered",
-    id,
-    name,
-    trelloUrl,
-    logoUrl,
-    hotReloaded: reloaded,
-  };
+  const registered = await registerProject({
+    args,
+    projectPath: path.resolve(args.project),
+    existing,
+    targetsFile: config.targetsFile,
+    publicDir: path.join(rootDir, "public"),
+    t3Bin: () => config.t3Bin,
+    t3ClientFactory,
+  });
+  return { ok: true, action: "registered", ...registered, hotReloaded: signalServer() };
 }
 
 const USAGE_TEXT = [

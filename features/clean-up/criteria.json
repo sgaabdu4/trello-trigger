@@ -1,0 +1,80 @@
+{
+  "schema_version": 1,
+  "outcome": "The 24 old findings are gone and nothing unused stays; the page and the server behave as before.",
+  "scope": "Server, Worker, state, config, discovery, auth, page script and the two command line scripts split along their jobs; one shared helper for each copy; unused files removed; spacing values named by their tokens.",
+  "undo": "Revert the clean-up commits; no stored data or format changes.",
+  "criteria": [
+    {
+      "id": "server-routes",
+      "text": "Every route of the server refuses and answers as before.",
+      "proof": {
+        "kind": "test",
+        "file": "test/http-edges.test.mjs",
+        "test": "admin and worker routes answer each refusal and each success"
+      }
+    },
+    {
+      "id": "access-tokens",
+      "text": "Each broken part of an Access token is refused with its own message.",
+      "proof": {
+        "kind": "test",
+        "file": "test/edges.test.mjs",
+        "test": "Access tokens are refused for each broken part"
+      }
+    },
+    {
+      "id": "targets",
+      "text": "Each wrong field of a target is named.",
+      "proof": {
+        "kind": "test",
+        "file": "test/edges.test.mjs",
+        "test": "each wrong field of a target is named"
+      }
+    },
+    {
+      "id": "register",
+      "text": "Discovery names the saved thread and registering says what is missing.",
+      "proof": {
+        "kind": "test",
+        "file": "test/edges.test.mjs",
+        "test": "discovery names the saved thread, and registering says what is missing"
+      }
+    },
+    {
+      "id": "setup",
+      "text": "Setup reads its flags and writes the settings.",
+      "proof": {
+        "kind": "test",
+        "file": "test/setup.test.mjs",
+        "test": "setup.mjs writes 0600 .env from secret files, registers board, copies logo, and never leaks secrets"
+      }
+    },
+    {
+      "id": "outside-runs",
+      "text": "Work started elsewhere is shown and an unreachable host is marked offline.",
+      "proof": {
+        "kind": "test",
+        "file": "test/edges.test.mjs",
+        "test": "work started elsewhere is shown, and three failed looks mark the host offline"
+      }
+    },
+    {
+      "id": "page",
+      "text": "The page renders a card for each phase.",
+      "proof": {
+        "kind": "test",
+        "file": "test/ui.test.mjs",
+        "test": "public/app.js hydrates boot state, renders cards across phases, and handles owner Manage toggle"
+      }
+    },
+    {
+      "id": "worker",
+      "text": "The Worker keeps its sign-in, cookie and forwarding rules.",
+      "proof": {
+        "kind": "test",
+        "file": "test/worker.test.mjs",
+        "test": "Cloudflare Worker enforces OTP login, signed cookies, CSRF, /internal block, and POST forwarding"
+      }
+    }
+  ]
+}
