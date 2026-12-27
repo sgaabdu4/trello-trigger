@@ -183,6 +183,10 @@ test("discovery names the saved thread, and registering says what is missing", a
     register(["--project", project, "--board", "https://trello.com/b/X"]),
     /No T3 Code coordinator thread/,
   );
+  const logo = path.join(project, "web", "public", "logo.svg");
+  const board = ["--board", "https://trello.com/b/X", "--thread", "t", "--logo", logo];
+  const added = await register(["--project", project, ...board]);
+  assert.equal(added.logoUrl, "/logos/alpha.svg");
   assert.equal((await register(["--remove", "--project", path.join(dir, "zzz")])).action, "noop");
   assert.equal(parseRegisterArgs(["-h"]).help, true);
   assert.equal(parseRegisterArgs(["--help"]).help, true);
