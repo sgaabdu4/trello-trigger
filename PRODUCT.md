@@ -11,9 +11,9 @@ Sharing direct access to T3 Code exposes every repository, thread, and secret on
 
 ## Product Purpose
 
-Provide a zero-dependency, locked-down Progressive Web App (PWA) and Cloudflare Workers VPC proxy that exposes only one safe action per enabled Trello board: starting a single manual coordinator check (`enabled: false`), tracking multi-turn worker completion in real time, and emailing authorized recipients when Trello is ready to check.
+A small web app behind a Cloudflare Worker that exposes one safe action per enabled Trello board: start a single manual coordinator check, follow it live until the work is finished, and email the chosen recipients when Trello is ready to check.
 
 ## Boundaries
 
-- **In scope:** Local HTTP origin bound to `127.0.0.1`, adaptive 0%-idle-CPU polling, Server-Sent Events live status, salted single-use 6-digit Email OTP, Cloudflare Worker HMAC `__Host-` sessions, Resend/SMTP finish emails, owner-only `Manage` board discovery/toggle, and 1-command CLI setup/registration.
+- [README.md](README.md) has the setup, the security rules and the settings.
 - **Out of scope:** Multi-tenant SaaS hosting, exposing raw T3 thread IDs or filesystem paths to clients, arbitrary prompt execution, or third-party runtime npm dependencies.

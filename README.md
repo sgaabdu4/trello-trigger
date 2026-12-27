@@ -13,12 +13,13 @@
 
 Giving a teammate or client direct access to your T3 Code host exposes every project, thread, and repo on your machine—and running automated Trello coordinator loops on a timer burns tokens even when nothing changed on the board.
 
-**Board Check** sits in front of your host machine as a thin, zero-trust trigger layer:
+**Board Check** sits in front of your host and exposes one action per enabled board:
 
-- **One safe action per board** — Authorized users can only click **Start Check** for explicitly enabled boards and watch live progress (`Check → Work → Done`). Internal T3 thread IDs, filesystem paths, and host credentials never leave your machine.
-- **Manual-first, zero wasted tokens** — Every trigger explicitly instructs the coordinator to keep recurring schedules disabled (`enabled: false`), and the server drops to **0% CPU / zero polling** whenever no runs or browser tabs are active.
-- **Private by default** — Your host binds strictly to `127.0.0.1:4321` with zero inbound ports open, reachable only through a private Cloudflare Tunnel + VPC Service behind a Cloudflare Edge Worker that enforces 6-digit Email OTP login and signed 30-day `__Host-` session cookies.
-- **Self-service board management** — Owners can toggle newly created Trello repos live from the built-in **Manage** sheet, run one CLI command (`npm run register`), or send `SIGHUP` for zero-downtime hot reload.
+- **Start Check:** starts one coordinator run and shows live progress (`Check → Work → Done`). T3 thread IDs, filesystem paths and host credentials never leave your machine.
+- **Manual runs only:** every run tells the coordinator to keep its recurring timer off (`enabled: false`). The server does not poll while no run is active and no tab is open.
+- **One finish email:** the button stays locked while the coordinator thread, its `.git/trello-coordinator/lease`, delegated tasks or watched PRs are still active. The email with the Trello link goes out once, after the run settles.
+- **Owner-only Manage sheet:** the people in `ADMIN_EMAILS` turn boards on and off.
+- **No npm dependencies at run time.** The page installs as an app on Android and iOS.
 
 ---
 
@@ -99,7 +100,7 @@ npm test
 bash scripts/install-systemd.sh
 ```
 
-This installs and starts `~/.config/systemd/user/trello-trigger.service` (with `ExecReload=/bin/kill -HUP $MAINPID`) and writes `~/.config/trello-coordinator/trigger.json` for external tool discovery.
+This installs and starts `~/.config/systemd/user/trello-trigger.service`. If `~/.config/trello-trigger/tunnel.env` exists and `cloudflared` is installed, it also installs `trello-trigger-tunnel.service`, which runs the tunnel with that file as its environment.
 
 #### macOS (`launchd` LaunchAgent)
 
@@ -107,7 +108,7 @@ This installs and starts `~/.config/systemd/user/trello-trigger.service` (with `
 bash scripts/install-launchd.sh
 ```
 
-This installs `~/Library/LaunchAgents/com.t3code.trello-trigger.plist` (and optionally a `cloudflared` tunnel agent if `TUNNEL_ID` is set in `.env`).
+This installs `~/Library/LaunchAgents/com.t3code.trello-trigger.plist` (and a tunnel agent if `TUNNEL_ID` is set in `.env` and `wrangler` is found).
 
 ### 3. Deploy the Private Cloudflare Tunnel + Edge Worker
 
@@ -151,18 +152,18 @@ This installs `~/Library/LaunchAgents/com.t3code.trello-trigger.plist` (and opti
 
 ## Adding & Managing Boards
 
-Once deployed, you have three zero-downtime ways to add or hide boards:
+There are three ways to add or hide boards. None needs a restart.
 
-### Option 1: Built-In Owner `Manage` Sheet (Zero Terminal Needed)
+### Option 1: `Manage` Sheet
 
-If your email is listed in `ADMIN_EMAILS`, a **Manage** button appears in the footer (completely hidden and returning HTTP `403` for everyone else):
+Only emails in `ADMIN_EMAILS` see it:
 
 1. Click **Manage** in the footer.
 2. Board Check scans `SCAN_DIRS` (up to depth 2) for repositories containing `trello.json` and calls `t3 thread list --project <path> --json` to detect their coordinator thread.
-3. Click **Enable** on any ready project—its project logo (`public/logo.svg`, `public/logo.png`, etc.) is copied into `public/logos/`, `targets.json` is atomically updated (`chmod 600`), and every open browser tab updates live over SSE.
-4. Click **Enabled** to hide an idle board (busy boards cannot be disabled mid-run and return HTTP `409`).
+3. Click **Enable** on any ready project. Its logo is copied into `public/logos/`, `targets.json` is updated, and open tabs update live.
+4. Click **Enabled** to hide an idle board (a busy board cannot be disabled).
 
-### Option 2: 1-Command CLI Registration
+### Option 2: Command Line
 
 ```bash
 # Auto-detects trello.json, T3 coordinator thread, display name, and project logo:
@@ -181,7 +182,7 @@ npm run register -- \
 npm run register -- --remove --id acme
 ```
 
-`scripts/register-target.mjs` updates `targets.json` atomically and sends `SIGHUP` to the running `trello-trigger` process so changes appear immediately without restarting.
+This updates `targets.json` and sends `SIGHUP` to the running server.
 
 ### Option 3: Manual `targets.json` + `SIGHUP`
 
@@ -214,98 +215,23 @@ External automation or coordinator skills can check for this file and run `regis
 
 ## Security Architecture
 
-Board Check is designed around defense-in-depth so no single misconfiguration exposes your host machine:
-
-| Control                            | Implementation                                                                                                                                                                                                                                                                                   | Files                                                        |
-| :--------------------------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :----------------------------------------------------------- |
-| **Zero open inbound ports**        | Origin binds to `127.0.0.1:4321` only; traffic arrives exclusively via outbound Cloudflare Tunnel + private VPC Service.                                                                                                                                                                         | `src/index.mjs`, `worker/wrangler.example.jsonc`             |
-| **Origin mutual secret**           | Every Worker-to-origin request carries `X-Origin-Token`, verified with `crypto.timingSafeEqual`. Direct access to `/internal/*` is blocked at both the Worker (`404`) and origin (`401`).                                                                                                        | `worker/index.mjs`, `src/server.mjs`                         |
-| **Hardened Email OTP**             | 6-digit codes generated with `crypto.randomInt`, salted SHA-256 hashed in memory, verified with `timingSafeEqual`, single-use, 10-minute TTL, 5-attempt lockout, rate-limited per IP and per email, and anti-enumeration responses for unknown addresses.                                        | `src/otp.mjs`                                                |
-| **Signed edge sessions**           | 30-day HMAC-SHA256 signed cookies using `__Host-bt_session` (`HttpOnly; Secure; SameSite=Lax; Path=/`).                                                                                                                                                                                          | `worker/index.mjs`                                           |
-| **Optional CF Access JWT**         | Full RS256 cryptographic signature, `iss`, `aud`, `exp`, `nbf`, and allowlist validation against Cloudflare JWKS when `REQUIRE_CF_ACCESS=true`.                                                                                                                                                  | `src/auth.mjs`                                               |
-| **Strict CSRF & CSP**              | Every `POST` requires `X-Requested-With: trello-trigger` plus same-origin `Origin` / `Sec-Fetch-Site` checks. Strict CSP (`default-src 'self'; script-src 'self'; style-src 'self'; frame-ancestors 'none'; form-action 'none'`) with zero inline styles/scripts (enforced by unit tests).       | `src/server.mjs`, `worker/index.mjs`, `test/server.test.mjs` |
-| **Owner-only admin isolation**     | `ADMIN_EMAILS` is explicit opt-in (defaults to empty). `/api/admin/*` returns `403` for non-admins, re-verifies projects server-side from `SCAN_DIRS`, validates target IDs and logo extensions/sizes, blocks disabling busy targets (`409`), and never leaks filesystem paths or T3 thread IDs. | `src/server.mjs`, `src/discover.mjs`, `src/state.mjs`        |
-| **Command injection immunity**     | All `t3` invocations use `execFile` with fixed argument arrays (never a shell string) and validated IDs from `targets.json`.                                                                                                                                                                     | `src/t3.mjs`                                                 |
-| **Anti-spam & double-click locks** | Per-target trigger locks, live pre-trigger busy check, configurable post-run cooldown (`COOLDOWN_SECONDS`), per-user trigger/test-email rate limiters, 4 KB body cap, and 30-client SSE cap.                                                                                                     | `src/state.mjs`, `src/server.mjs`, `src/auth.mjs`            |
+- **No open inbound ports:** the origin binds to `127.0.0.1:4321`. Traffic arrives only through the outbound Cloudflare Tunnel and the private VPC Service.
+- **Origin secret:** with `REQUIRE_ORIGIN_TOKEN=true`, the origin refuses requests without the Worker's `X-Origin-Token`. The Worker answers `404` for `/internal/*`, and the origin answers `401` there without the token.
+- **Email codes:** 6 random digits, stored as a salted hash in memory, single use, valid for 10 minutes, locked after 5 attempts, and rate-limited per IP and per email. An unknown address gets the same answer as a known one.
+- **Sessions:** 30-day cookies signed with HMAC-SHA256 (`__Host-bt_session`; `HttpOnly; Secure; SameSite=Lax`).
+- **Cloudflare Access (optional):** with `REQUIRE_CF_ACCESS=true`, the origin checks the JWT's signature, `iss`, `aud`, `exp`, `nbf` and the allowlist.
+- **CSRF and CSP:** every `POST` needs `X-Requested-With: trello-trigger` and a same-origin request. The CSP allows no inline styles or scripts.
+- **Owner-only admin:** `ADMIN_EMAILS` is empty by default. `/api/admin/*` answers `403` to everyone else, checks each project again on the server, and never returns filesystem paths or T3 thread IDs.
+- **No shell:** every `t3` call uses `execFile` with fixed arguments and validated IDs.
+- **Abuse limits:** a lock and a cooldown per board, rate limits per user, a 4 KB body cap and at most 30 live connections.
 
 ---
 
 ## Environment Variables
 
-| Variable                                              | Default                             | Description                                                                            |
-| :---------------------------------------------------- | :---------------------------------- | :------------------------------------------------------------------------------------- |
-| `HOST`                                                | `127.0.0.1`                         | Bind address for the Node origin server. Keep `127.0.0.1` behind a tunnel.             |
-| `PORT`                                                | `4321`                              | Local HTTP port.                                                                       |
-| `TARGETS_FILE`                                        | `./targets.json`                    | Path to the JSON array of enabled Trello coordinator targets.                          |
-| `T3_BIN`                                              | _(auto-detected)_                   | Explicit path to the `t3` CLI binary.                                                  |
-| `APP_URL`                                             | _(empty)_                           | Deployed public URL recorded in `~/.config/trello-coordinator/trigger.json`.           |
-| `OWNER_NAME`                                          | `the owner`                         | Display name used in "Waiting on …" UI status and failure emails.                      |
-| `REQUIRE_ORIGIN_TOKEN`                                | `false`                             | Set `true` in production when fronted by `worker/index.mjs`.                           |
-| `ORIGIN_SHARED_SECRET`                                | _(empty)_                           | Shared secret matching the Worker's `ORIGIN_SHARED_SECRET`.                            |
-| `ALLOWED_EMAILS`                                      | _(empty)_                           | Comma-separated allowlist of emails permitted to sign in.                              |
-| `ADMIN_EMAILS`                                        | _(empty)_                           | Comma-separated owner emails allowed to access the **Manage** sheet & `/api/admin/*`.  |
-| `SCAN_DIRS`                                           | _(target parents + `~/Workspaces`)_ | Comma-separated root folders scanned for projects with `trello.json`.                  |
-| `REQUIRE_CF_ACCESS`                                   | `false`                             | Enable direct Cloudflare Zero Trust Access authentication (alternative to the Worker). |
-| `CF_ACCESS_TEAM_DOMAIN`                               | _(empty)_                           | Your `<team>.cloudflareaccess.com` domain for RS256 JWT verification.                  |
-| `CF_ACCESS_AUD`                                       | _(empty)_                           | Cloudflare Access Application Audience (AUD) tag.                                      |
-| `COOLDOWN_SECONDS`                                    | `60`                                | Minimum wait after a run finishes before the same board can be triggered again.        |
-| `EMAIL_TO`                                            | _(empty)_                           | Comma-separated recipients for run-finished notifications.                             |
-| `EMAIL_FROM`                                          | _(auto)_                            | Sender address (e.g. `Board Check <noreply@yourdomain.com>`).                          |
-| `RESEND_API_KEY`                                      | _(empty)_                           | Resend API key (used first if set).                                                    |
-| `SMTP_HOST` / `SMTP_PORT` / `SMTP_USER` / `SMTP_PASS` | `465`                               | Direct SMTP fallback (implicit TLS on `465`, mandatory `STARTTLS` otherwise).          |
-| `POLL_ACTIVE_MS`                                      | `6000`                              | Poll interval (ms) for active boards only.                                             |
-| `POLL_WATCHED_IDLE_MS`                                | `60000`                             | Poll interval (ms) when idle with at least one browser tab connected.                  |
-| `SETTLE_POLLS`                                        | `2`                                 | Consecutive idle polls required before declaring a run complete and emailing.          |
-| `START_TIMEOUT_MS`                                    | `90000`                             | Timeout (ms) before resetting a run that never starts in T3 Code.                      |
-| `TUNNEL_ID` / `WRANGLER_BIN`                          | _(empty)_                           | Optional helpers for `scripts/install-launchd.sh` on macOS.                            |
+[`.env.example`](.env.example) lists every setting with what it does. Restart the server after a change to `.env`; `SIGHUP` reloads only `targets.json` and the logos.
 
----
-
-## Project Structure
-
-```text
-trello-trigger/
-├── src/
-│   ├── index.mjs           # Entrypoint, HTTP startup, SIGHUP hot-reload, graceful shutdown
-│   ├── config.mjs          # .env & targets.json loader + strict validation
-│   ├── server.mjs          # Zero-dep HTTP server, pre-gzipped asset cache, SSE, admin API
-│   ├── state.mjs           # Multi-turn coordinator state machine, locks, adaptive polling
-│   ├── t3.mjs              # Safe execFile wrapper around t3 CLI + git coordinator lease reader
-│   ├── discover.mjs        # SCAN_DIRS trello.json discovery, logo copy, atomic 0600 writer
-│   ├── auth.mjs            # Cloudflare Access RS256 JWKS verifier + pruning rate limiter
-│   ├── otp.mjs             # Salted single-use 6-digit Email OTP manager
-│   ├── untrusted.mjs       # Reads fields of data from outside without trusting its shape
-│   ├── web-shared.mjs      # Values the server and the Worker both send (CSP, public PWA paths)
-│   └── notify.mjs          # Resend HTTPS + native Node TLS/STARTTLS SMTP email sender
-├── worker/
-│   ├── index.mjs           # Cloudflare Edge Worker (Email OTP login, HMAC sessions, VPC proxy)
-│   ├── login-assets.mjs    # Zero-gradient flat light-mode login & offline pages
-│   └── wrangler.example.jsonc
-├── public/
-│   ├── index.html          # PWA shell with __BOOT_STATE__ SSR hydration & Manage sheet
-│   ├── app.js              # Vanilla ES module frontend (SSE, live timer, Manage drawer)
-│   ├── ui/tokens.css       # Design tokens
-│   ├── styles.css          # Flat light-mode CSS (zero gradients, zero inline styles)
-│   ├── sw.js               # Minimal pass-through Service Worker for PWA install
-│   ├── manifest.webmanifest
-│   ├── icon.svg / icon-192.png / icon-512.png
-│   └── logos/              # Gitignored project logos copied locally
-├── scripts/
-│   ├── setup.mjs           # 1-command non-interactive setup (0600 .env, board register, service)
-│   ├── register-target.mjs # 1-command CLI to add/remove boards + SIGHUP hot-reload
-│   ├── install-systemd.sh  # Linux user service installer + trigger.json writer
-│   └── install-launchd.sh  # macOS LaunchAgent installer + trigger.json writer
-├── types/internal.d.ts     # Shared JSDoc types
-└── test/
-    ├── ui.test.mjs         # Page script: cards per phase, Manage toggle
-    ├── worker.test.mjs     # Edge Worker: sign-in, proxy, sessions
-    ├── performance/        # Response-time and page budget checks
-    ├── discover.test.mjs   # Repo scanning, logo safety, 0600 atomic targets.json
-    ├── otp.test.mjs        # Single-use OTP, expiry, anti-enumeration
-    ├── server.test.mjs     # Strict CSP/zero-gradient checks, JWT, CSRF, admin RBAC, busy guard
-    ├── setup.test.mjs      # 1-command setup, secret-file handling, idempotent ORIGIN secret
-    └── state.test.mjs      # Multi-turn runs, lease TTL, debounce, cooldown, Resend notifications
-```
+`REQUIRE_ORIGIN_TOKEN` is `false` when it is not set. Keep it `true`, as in the example, when the Worker is in front.
 
 ---
 
