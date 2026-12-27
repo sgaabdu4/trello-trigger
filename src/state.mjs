@@ -210,26 +210,8 @@ export function createCoordinatorManager({
     return "checking";
   }
 
-  /** @param {string} id */
-  async function reconcileTarget(id) {
-    const s = stateMap.get(id);
-    if (!s) return false;
-    const prevSerialized = JSON.stringify(toPublicView(s));
-    const currentMs = now();
-
-    let summary;
-    try {
-      summary = await t3Client.inspectTarget(s.target, currentMs);
-    } catch (err) {
-      s._consecutiveErrors += 1;
-      logger.error(`[t3] Inspect failed for ${id} (${s._consecutiveErrors}/3): ${errorText(err)}`);
-      if (s._consecutiveErrors >= 3) {
-        s.hostOnline = false;
-        s.errorMessage = "T3 Code on the host is offline or unreachable.";
-      }
-      return JSON.stringify(toPublicView(s)) !== prevSerialized;
-    }
-
+  /** @param {RunState} s @param {ThreadState} summary */
+  function recordSighting(s, summary) {
     s._consecutiveErrors = 0;
     s.hostOnline = true;
     s.errorMessage = null;
@@ -238,92 +220,126 @@ export function createCoordinatorManager({
     s.activeTaskCount = summary.pendingTaskCount;
     s.watchedPrCount = summary.watchedPrCount;
     s.leaseLive = summary.leaseLive;
+  }
 
+  /** @param {RunState} s */
+  function forgetRun(s) {
+    s._notifyOnFinish = false;
+    s._triggerSentAtMs = null;
+    s._baselineRunId = null;
+  }
+
+  /** A run was asked for and has not been seen yet. @param {RunState} s @param {ThreadState} summary @param {number} currentMs */
+  function followStart(s, summary, currentMs) {
     const runIdAdvanced =
       s._baselineRunId !== null &&
       summary.latestRunId !== null &&
       summary.latestRunId !== s._baselineRunId;
+    if (summary.busy || runIdAdvanced) {
+      s._sawRunStart = true;
+      // A run that started and already completed before this poll counts as one idle poll.
+      s._settleCount = summary.busy ? 0 : 1;
+      s.phase = summary.busy ? deriveBusyPhase(summary) : "checking";
+    } else if (s._triggerSentAtMs !== null && currentMs - s._triggerSentAtMs > startTimeoutMs) {
+      s.phase = "idle";
+      s.startedAt = null;
+      forgetRun(s);
+      s.errorMessage = `Run did not start within 90s. Try again or check with ${ownerName}.`;
+    }
+  }
 
-    if (s.phase === "starting") {
-      if (summary.busy || runIdAdvanced) {
-        s._sawRunStart = true;
-        s._settleCount = 0;
-        if (summary.busy) {
-          s.phase = deriveBusyPhase(summary);
-        } else {
-          // Run started and already completed before the next poll
-          s._settleCount = 1;
-          s.phase = "checking";
-        }
-      } else if (s._triggerSentAtMs !== null && currentMs - s._triggerSentAtMs > startTimeoutMs) {
-        s.phase = "idle";
-        s.startedAt = null;
-        s._notifyOnFinish = false;
-        s._triggerSentAtMs = null;
-        s._baselineRunId = null;
-        s.errorMessage = `Run did not start within 90s. Try again or check with ${ownerName}.`;
-      }
-    } else if (s.phase === "checking" || s.phase === "working" || s.phase === "waiting_owner") {
-      if (summary.waitingForInput) {
-        s.phase = "waiting_owner";
-        s._settleCount = 0;
-      } else if (summary.busy) {
-        s.phase = deriveBusyPhase(summary);
-        s._settleCount = 0;
-      } else {
-        s._settleCount += 1;
-        if (s._settleCount >= settlePolls) {
-          const startedMs = s.startedAt ? Date.parse(s.startedAt) : currentMs;
-          const durationMs = Number.isFinite(startedMs) ? Math.max(0, currentMs - startedMs) : null;
-          const outcome =
-            summary.status === "failed" || summary.status === "interrupted"
-              ? summary.status
-              : "completed";
-          const shouldNotify = s._notifyOnFinish;
+  /** Records the end of a run and tells whoever asked for it. @param {string} id @param {RunState} s @param {ThreadState} summary @param {number} currentMs */
+  async function finishRun(id, s, summary, currentMs) {
+    const startedMs = s.startedAt ? Date.parse(s.startedAt) : currentMs;
+    const durationMs = Number.isFinite(startedMs) ? Math.max(0, currentMs - startedMs) : null;
+    const outcome =
+      summary.status === "failed" || summary.status === "interrupted"
+        ? summary.status
+        : "completed";
+    const shouldNotify = s._notifyOnFinish;
 
-          s.phase = "idle";
-          s.startedAt = null;
-          s.lastCompletedAt = new Date(currentMs).toISOString();
-          s.lastDurationMs = durationMs;
-          s.lastOutcome = outcome;
-          s.cooldownUntil = shouldNotify && cooldownMs > 0 ? currentMs + cooldownMs : null;
-          s._settleCount = 0;
-          s._sawRunStart = false;
-          s._notifyOnFinish = false;
-          s._triggerSentAtMs = null;
-          s._baselineRunId = null;
+    s.phase = "idle";
+    s.startedAt = null;
+    s.lastCompletedAt = new Date(currentMs).toISOString();
+    s.lastDurationMs = durationMs;
+    s.lastOutcome = outcome;
+    s.cooldownUntil = shouldNotify && cooldownMs > 0 ? currentMs + cooldownMs : null;
+    s._settleCount = 0;
+    s._sawRunStart = false;
+    forgetRun(s);
 
-          if (shouldNotify) {
-            logger.info(`[run] ${id} finished (${outcome}, ${durationMs ?? 0}ms)`);
-            emitUpdate("finished", {
-              target: toPublicView(s),
-              snapshot: getSnapshot(),
-            });
-            await notifier.notifyFinished({
-              target: s.target,
-              durationMs,
-              outcome,
-            });
-            return true;
-          }
-        }
-      }
+    if (!shouldNotify) return false;
+    logger.info(`[run] ${id} finished (${outcome}, ${durationMs ?? 0}ms)`);
+    emitUpdate("finished", { target: toPublicView(s), snapshot: getSnapshot() });
+    await notifier.notifyFinished({ target: s.target, durationMs, outcome });
+    return true;
+  }
+
+  /** Returns true when the run ended and its finish was announced. @param {string} id @param {RunState} s @param {ThreadState} summary @param {number} currentMs */
+  async function followRun(id, s, summary, currentMs) {
+    if (summary.waitingForInput) {
+      s.phase = "waiting_owner";
+      s._settleCount = 0;
+    } else if (summary.busy) {
+      s.phase = deriveBusyPhase(summary);
+      s._settleCount = 0;
     } else {
-      // Currently idle: detect externally started work so UI locks Start button
-      if (summary.waitingForInput) {
-        s.phase = "waiting_owner";
-        s.startedAt =
-          summary.leaseStartedAt || summary.updatedAt || new Date(currentMs).toISOString();
-        s._notifyOnFinish = false;
-      } else if (summary.busy) {
-        s.phase = deriveBusyPhase(summary);
-        s.startedAt = summary.leaseStartedAt || new Date(currentMs).toISOString();
-        s._notifyOnFinish = false;
-        s._settleCount = 0;
-      }
+      s._settleCount += 1;
+      if (s._settleCount >= settlePolls) return finishRun(id, s, summary, currentMs);
+    }
+    return false;
+  }
+
+  /** Detect externally started work so the UI locks the Start button. @param {RunState} s @param {ThreadState} summary @param {number} currentMs */
+  function noticeOutsideRun(s, summary, currentMs) {
+    if (summary.waitingForInput) {
+      s.phase = "waiting_owner";
+      s.startedAt =
+        summary.leaseStartedAt || summary.updatedAt || new Date(currentMs).toISOString();
+      s._notifyOnFinish = false;
+    } else if (summary.busy) {
+      s.phase = deriveBusyPhase(summary);
+      s.startedAt = summary.leaseStartedAt || new Date(currentMs).toISOString();
+      s._notifyOnFinish = false;
+      s._settleCount = 0;
+    }
+  }
+
+  /** @param {RunState} s @param {string} id @param {unknown} err */
+  function recordInspectFailure(s, id, err) {
+    s._consecutiveErrors += 1;
+    logger.error(`[t3] Inspect failed for ${id} (${s._consecutiveErrors}/3): ${errorText(err)}`);
+    if (s._consecutiveErrors >= 3) {
+      s.hostOnline = false;
+      s.errorMessage = "T3 Code on the host is offline or unreachable.";
+    }
+  }
+
+  /** @param {string} id */
+  async function reconcileTarget(id) {
+    const s = stateMap.get(id);
+    if (!s) return false;
+    const prevSerialized = JSON.stringify(toPublicView(s));
+    const changed = () => JSON.stringify(toPublicView(s)) !== prevSerialized;
+    const currentMs = now();
+
+    let summary;
+    try {
+      summary = await t3Client.inspectTarget(s.target, currentMs);
+    } catch (err) {
+      recordInspectFailure(s, id, err);
+      return changed();
     }
 
-    return JSON.stringify(toPublicView(s)) !== prevSerialized;
+    recordSighting(s, summary);
+    if (s.phase === "starting") {
+      followStart(s, summary, currentMs);
+    } else if (s.phase === "checking" || s.phase === "working" || s.phase === "waiting_owner") {
+      if (await followRun(id, s, summary, currentMs)) return true;
+    } else {
+      noticeOutsideRun(s, summary, currentMs);
+    }
+    return changed();
   }
 
   /** @param {{ forceEmit?: boolean, onlyIds?: string[] | null }} [options] */

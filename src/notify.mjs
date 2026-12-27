@@ -306,8 +306,8 @@ export function createNotifier({
 } = {}) {
   const enabled = Boolean(email?.enabled && email.provider && email.to?.length);
 
-  /** @param {EmailContent} content @returns {Promise<{ sent: boolean, reason?: string, error?: string }>} */
-  async function sendEmail({ subject, title, summary, trelloUrl, actionLabel }) {
+  /** Sends one message, with one retry. @param {EmailContent} content @param {string[]} [to] other recipients than the configured ones @returns {Promise<{ sent: boolean, reason?: string, error?: string }>} */
+  async function sendEmail({ subject, title, summary, trelloUrl, actionLabel }, to) {
     if (!enabled || !email) {
       return { sent: false, reason: "disabled" };
     }
@@ -317,14 +317,15 @@ export function createNotifier({
       trelloUrl,
       actionLabel,
     });
+    const addressed = to ? { ...email, to } : email;
 
     let lastError;
     for (let attempt = 1; attempt <= 2; attempt += 1) {
       try {
         if (email.provider === "resend") {
-          await sendViaResend({ email, subject, text, html, fetchImpl });
+          await sendViaResend({ email: addressed, subject, text, html, fetchImpl });
         } else if (email.provider === "smtp") {
-          await smtpSendImpl({ email, subject, text, html });
+          await smtpSendImpl({ email: addressed, subject, text, html });
         } else {
           throw new Error(`Unsupported email provider: ${email.provider}`);
         }
@@ -382,48 +383,9 @@ export function createNotifier({
       });
     },
 
-    /** @param {EmailContent & { to: string }} message @returns {Promise<{ sent: boolean, reason?: string, error?: string }>} */
-    async sendEmailTo({ to, subject, title, summary, trelloUrl, actionLabel }) {
-      if (!enabled || !email) {
-        return { sent: false, reason: "disabled" };
-      }
-      const { text, html } = buildEmailBodies({
-        title,
-        summary,
-        trelloUrl,
-        actionLabel,
-      });
-      const recipientEmail = { ...email, to: [to] };
-
-      let lastError;
-      for (let attempt = 1; attempt <= 2; attempt += 1) {
-        try {
-          if (email.provider === "resend") {
-            await sendViaResend({
-              email: recipientEmail,
-              subject,
-              text,
-              html,
-              fetchImpl,
-            });
-          } else if (email.provider === "smtp") {
-            await smtpSendImpl({ email: recipientEmail, subject, text, html });
-          } else {
-            throw new Error(`Unsupported email provider: ${email.provider}`);
-          }
-          return { sent: true };
-        } catch (err) {
-          lastError = err;
-          if (attempt < 2) {
-            await new Promise((r) => setTimeout(r, 750));
-          }
-        }
-      }
-      logger.error(`[notify] Failed to send email via ${email.provider}: ${errorText(lastError)}`);
-      return {
-        sent: false,
-        error: failureText(lastError),
-      };
+    /** @param {EmailContent & { to: string }} message */
+    async sendEmailTo({ to, ...content }) {
+      return sendEmail(content, [to]);
     },
 
     /** @param {{ to: string, code: string }} message */
