@@ -1,15 +1,8 @@
+import { CONTENT_SECURITY_POLICY, PUBLIC_PWA_PATHS } from "../src/web-shared.mjs";
 import { LOGIN_CSS, LOGIN_HTML, LOGIN_JS, OFFLINE_HTML } from "./login-assets.mjs";
 
 const COOKIE_NAME = "__Host-bt_session";
 const SESSION_TTL_SECONDS = 30 * 24 * 60 * 60; // 30 days
-const PUBLIC_PWA_PATHS = new Set([
-  "/manifest.webmanifest",
-  "/icon.svg",
-  "/icon-192.png",
-  "/icon-512.png",
-  "/sw.js",
-]);
-
 const textEncoder = new TextEncoder();
 
 /** @param {Uint8Array} bytes */
@@ -107,8 +100,7 @@ function securityHeaders(extra = {}) {
     "X-Frame-Options": "DENY",
     "Referrer-Policy": "no-referrer",
     "Permissions-Policy": "camera=(), microphone=(), geolocation=(), payment=()",
-    "Content-Security-Policy":
-      "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; manifest-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'none'",
+    "Content-Security-Policy": CONTENT_SECURITY_POLICY,
     ...extra,
   };
 }
@@ -156,6 +148,179 @@ async function fetchOrigin(env, pathnameAndQuery, init = {}) {
   });
 }
 
+/** @typedef {{ ORIGIN_SHARED_SECRET: string, SESSION_SECRET: string, VPC_ORIGIN: NonNullable<import('../types/internal.d.ts').WorkerEnv["VPC_ORIGIN"]> }} Env */
+
+/** @param {string} body @param {string} type @param {string} cacheControl @param {number} [status] */
+function page(body, type, cacheControl, status = 200) {
+  return new Response(body, {
+    status,
+    headers: securityHeaders({ "Content-Type": type, "Cache-Control": cacheControl }),
+  });
+}
+
+/** Static login assets (strict CSP, zero inline scripts). @param {string} pathname */
+function loginAsset(pathname) {
+  if (pathname === "/auth/login.css") {
+    return page(LOGIN_CSS, "text/css; charset=utf-8", "public, max-age=3600");
+  }
+  if (pathname === "/auth/login.js") {
+    return page(LOGIN_JS, "application/javascript; charset=utf-8", "public, max-age=3600");
+  }
+  return null;
+}
+
+/** The origin's response with this Worker's security headers on it. @param {Response} upstream */
+function relay(upstream) {
+  const headers = new Headers(upstream.headers);
+  for (const [k, v] of Object.entries(securityHeaders())) {
+    headers.set(k, v);
+  }
+  return new Response(upstream.body, { status: upstream.status, headers });
+}
+
+/** Public PWA icons/manifest so Android Home Screen works cleanly. @param {Env} env @param {string} pathname */
+async function publicAsset(env, pathname) {
+  try {
+    return relay(await fetchOrigin(env, pathname, { method: "GET" }));
+  } catch {
+    return new Response("Offline", { status: 503 });
+  }
+}
+
+function hostOffline() {
+  return jsonResponse({ error: "Host machine is offline. Ask the owner to wake it up." }, 503);
+}
+
+/** @param {Request} request @param {Env} env */
+async function requestOtp(request, env) {
+  try {
+    const body = await request.text();
+    const clientIp = request.headers.get("cf-connecting-ip") || "unknown";
+    const upstream = await fetchOrigin(env, "/internal/auth/request-otp", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-forwarded-for": clientIp },
+      body,
+    });
+    const data = await upstream.json().catch(() => ({}));
+    return jsonResponse(data, upstream.status);
+  } catch {
+    return hostOffline();
+  }
+}
+
+/** The fields of the origin's answer to a code check. @param {unknown} raw */
+function readVerdict(raw) {
+  const data = raw && typeof raw === "object" ? raw : {};
+  return {
+    ok: "ok" in data && Boolean(data.ok),
+    email: "email" in data && typeof data.email === "string" ? data.email : "",
+    error: "error" in data && typeof data.error === "string" ? data.error : "",
+  };
+}
+
+/** @param {Request} request @param {Env} env */
+async function verifyOtp(request, env) {
+  try {
+    const body = await request.text();
+    const upstream = await fetchOrigin(env, "/internal/auth/verify-otp", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body,
+    });
+    const verdict = readVerdict(await upstream.json().catch(() => ({})));
+    if (!upstream.ok || !verdict.ok || !verdict.email) {
+      return jsonResponse(
+        { error: verdict.error || "Invalid or expired code." },
+        upstream.status === 200 ? 401 : upstream.status,
+      );
+    }
+    const token = await signSession(verdict.email, env.SESSION_SECRET);
+    const cookie = `${COOKIE_NAME}=${encodeURIComponent(token)}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${SESSION_TTL_SECONDS}`;
+    return jsonResponse({ ok: true }, 200, { "Set-Cookie": cookie });
+  } catch {
+    return hostOffline();
+  }
+}
+
+function logout() {
+  const expired = `${COOKIE_NAME}=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0`;
+  return jsonResponse({ ok: true }, 200, { "Set-Cookie": expired });
+}
+
+/** The handler of a sign-in POST, if the path is one. @param {string} pathname @returns {((request: Request, env: Env) => Response | Promise<Response>) | undefined} */
+function authPostFor(pathname) {
+  if (pathname === "/auth/request-otp") return requestOtp;
+  if (pathname === "/auth/verify-otp") return verifyOtp;
+  if (pathname === "/auth/logout") return logout;
+  return undefined;
+}
+
+/** The answer to a request without a session. @param {Request} request @param {string} pathname */
+function signedOut(request, pathname) {
+  if (pathname.startsWith("/api/")) {
+    return jsonResponse({ error: "Sign-in required." }, 401);
+  }
+  return Response.redirect(new URL("/login", request.url).toString(), 302);
+}
+
+/** @param {Request} request @param {boolean} signedIn */
+function loginPage(request, signedIn) {
+  if (signedIn) {
+    return Response.redirect(new URL("/", request.url).toString(), 302);
+  }
+  return page(LOGIN_HTML, "text/html; charset=utf-8", "no-store");
+}
+
+/** @param {Request} request @param {string} email */
+function forwardHeadersFor(request, email) {
+  const headers = new Headers();
+  for (const name of ["accept", "content-type", "x-requested-with"]) {
+    const value = request.headers.get(name);
+    if (value) headers.set(name, value);
+  }
+  headers.set("x-authenticated-email", email);
+  return headers;
+}
+
+/** Proxy an authenticated request cleanly to the private VPC origin. @param {Request} request @param {Env} env @param {string} email */
+async function proxy(request, env, email) {
+  const { pathname, search } = new URL(request.url);
+  const headers = forwardHeadersFor(request, email);
+  const body = request.method === "POST" ? await request.text() : "";
+  if (body.length > 4096) {
+    return jsonResponse({ error: "Payload too large." }, 413);
+  }
+  try {
+    const upstream = await fetchOrigin(env, `${pathname}${search}`, {
+      method: request.method,
+      headers,
+      ...(body ? { body } : {}),
+    });
+    return relay(upstream);
+  } catch {
+    if (pathname.startsWith("/api/")) {
+      return jsonResponse({ error: "Host machine is currently offline or asleep." }, 503);
+    }
+    return page(OFFLINE_HTML, "text/html; charset=utf-8", "no-store", 503);
+  }
+}
+
+/** Everything behind the sign-in. @param {Request} request @param {Env} env @param {string} pathname */
+async function withSession(request, env, pathname) {
+  // Verify signed session cookie
+  const session = await verifySession(getCookie(request, COOKIE_NAME), env.SESSION_SECRET);
+  if (pathname === "/login") return loginPage(request, Boolean(session));
+  if (!session) return signedOut(request, pathname);
+  // Block direct external access to /internal/*
+  if (pathname.startsWith("/internal/")) {
+    return jsonResponse({ error: "Not found." }, 404);
+  }
+  if (request.method === "POST" && !checkSameOriginPost(request)) {
+    return jsonResponse({ error: "Invalid request origin." }, 403);
+  }
+  return proxy(request, env, session.email);
+}
+
 export default {
   /** @param {Request} request @param {import('../types/internal.d.ts').WorkerEnv} env */
   async fetch(request, env) {
@@ -167,198 +332,19 @@ export default {
       SESSION_SECRET: env.SESSION_SECRET,
       VPC_ORIGIN: env.VPC_ORIGIN,
     };
-
-    const url = new URL(request.url);
-    const { pathname, search } = url;
-
-    // Static login assets (strict CSP, zero inline scripts)
-    if (request.method === "GET" && pathname === "/auth/login.css") {
-      return new Response(LOGIN_CSS, {
-        status: 200,
-        headers: securityHeaders({
-          "Content-Type": "text/css; charset=utf-8",
-          "Cache-Control": "public, max-age=3600",
-        }),
-      });
+    const { pathname } = new URL(request.url);
+    if (request.method === "GET") {
+      const asset = loginAsset(pathname);
+      if (asset) return asset;
+      if (PUBLIC_PWA_PATHS.has(pathname)) return publicAsset(configuredEnv, pathname);
     }
-    if (request.method === "GET" && pathname === "/auth/login.js") {
-      return new Response(LOGIN_JS, {
-        status: 200,
-        headers: securityHeaders({
-          "Content-Type": "application/javascript; charset=utf-8",
-          "Cache-Control": "public, max-age=3600",
-        }),
-      });
-    }
-
-    // Public PWA icons/manifest so Android Home Screen works cleanly
-    if (request.method === "GET" && PUBLIC_PWA_PATHS.has(pathname)) {
-      try {
-        const upstream = await fetchOrigin(configuredEnv, pathname, {
-          method: "GET",
-        });
-        const headers = new Headers(upstream.headers);
-        for (const [k, v] of Object.entries(securityHeaders())) {
-          headers.set(k, v);
-        }
-        return new Response(upstream.body, {
-          status: upstream.status,
-          headers,
-        });
-      } catch {
-        return new Response("Offline", { status: 503 });
-      }
-    }
-
-    // Auth endpoints
-    if (pathname === "/auth/request-otp" && request.method === "POST") {
+    const authPost = request.method === "POST" ? authPostFor(pathname) : undefined;
+    if (authPost) {
       if (!checkSameOriginPost(request)) {
         return jsonResponse({ error: "Invalid request origin." }, 403);
       }
-      try {
-        const body = await request.text();
-        const clientIp = request.headers.get("cf-connecting-ip") || "unknown";
-        const upstream = await fetchOrigin(configuredEnv, "/internal/auth/request-otp", {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            "x-forwarded-for": clientIp,
-          },
-          body,
-        });
-        const data = await upstream.json().catch(() => ({}));
-        return jsonResponse(data, upstream.status);
-      } catch {
-        return jsonResponse(
-          { error: "Host machine is offline. Ask the owner to wake it up." },
-          503,
-        );
-      }
+      return authPost(request, configuredEnv);
     }
-
-    if (pathname === "/auth/verify-otp" && request.method === "POST") {
-      if (!checkSameOriginPost(request)) {
-        return jsonResponse({ error: "Invalid request origin." }, 403);
-      }
-      try {
-        const body = await request.text();
-        const upstream = await fetchOrigin(configuredEnv, "/internal/auth/verify-otp", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body,
-        });
-        const rawData = await upstream.json().catch(() => ({}));
-        const data = rawData && typeof rawData === "object" ? rawData : {};
-        const okVal = "ok" in data && Boolean(data.ok);
-        const emailVal = "email" in data && typeof data.email === "string" ? data.email : "";
-        const errVal = "error" in data && typeof data.error === "string" ? data.error : "";
-        if (!upstream.ok || !okVal || !emailVal) {
-          return jsonResponse(
-            { error: errVal || "Invalid or expired code." },
-            upstream.status === 200 ? 401 : upstream.status,
-          );
-        }
-        const token = await signSession(emailVal, configuredEnv.SESSION_SECRET);
-        const cookie = `${COOKIE_NAME}=${encodeURIComponent(token)}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${SESSION_TTL_SECONDS}`;
-        return jsonResponse({ ok: true }, 200, { "Set-Cookie": cookie });
-      } catch {
-        return jsonResponse(
-          { error: "Host machine is offline. Ask the owner to wake it up." },
-          503,
-        );
-      }
-    }
-
-    if (pathname === "/auth/logout" && request.method === "POST") {
-      if (!checkSameOriginPost(request)) {
-        return jsonResponse({ error: "Invalid request origin." }, 403);
-      }
-      const expired = `${COOKIE_NAME}=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0`;
-      return jsonResponse({ ok: true }, 200, { "Set-Cookie": expired });
-    }
-
-    // Verify signed session cookie
-    const session = await verifySession(
-      getCookie(request, COOKIE_NAME),
-      configuredEnv.SESSION_SECRET,
-    );
-
-    if (pathname === "/login") {
-      if (session) {
-        return Response.redirect(new URL("/", request.url).toString(), 302);
-      }
-      return new Response(LOGIN_HTML, {
-        status: 200,
-        headers: securityHeaders({
-          "Content-Type": "text/html; charset=utf-8",
-          "Cache-Control": "no-store",
-        }),
-      });
-    }
-
-    if (!session) {
-      if (pathname.startsWith("/api/")) {
-        return jsonResponse({ error: "Sign-in required." }, 401);
-      }
-      return Response.redirect(new URL("/login", request.url).toString(), 302);
-    }
-
-    // Block direct external access to /internal/*
-    if (pathname.startsWith("/internal/")) {
-      return jsonResponse({ error: "Not found." }, 404);
-    }
-
-    if (request.method === "POST" && !checkSameOriginPost(request)) {
-      return jsonResponse({ error: "Invalid request origin." }, 403);
-    }
-
-    // Proxy authenticated request cleanly to the private VPC origin
-    const forwardHeaders = new Headers();
-    const accept = request.headers.get("accept");
-    if (accept) forwardHeaders.set("accept", accept);
-    const contentType = request.headers.get("content-type");
-    if (contentType) forwardHeaders.set("content-type", contentType);
-    const xrw = request.headers.get("x-requested-with");
-    if (xrw) forwardHeaders.set("x-requested-with", xrw);
-    forwardHeaders.set("x-authenticated-email", session.email);
-
-    let forwardBody;
-    if (request.method === "POST") {
-      const rawBody = await request.text();
-      if (rawBody.length > 4096) {
-        return jsonResponse({ error: "Payload too large." }, 413);
-      }
-      if (rawBody.length > 0) {
-        forwardBody = rawBody;
-      }
-    }
-
-    try {
-      const upstream = await fetchOrigin(configuredEnv, `${pathname}${search}`, {
-        method: request.method,
-        headers: forwardHeaders,
-        ...(forwardBody !== undefined ? { body: forwardBody } : {}),
-      });
-
-      const outHeaders = new Headers(upstream.headers);
-      for (const [k, v] of Object.entries(securityHeaders())) {
-        outHeaders.set(k, v);
-      }
-      return new Response(upstream.body, {
-        status: upstream.status,
-        headers: outHeaders,
-      });
-    } catch {
-      if (pathname.startsWith("/api/")) {
-        return jsonResponse({ error: "Host machine is currently offline or asleep." }, 503);
-      }
-      return new Response(OFFLINE_HTML, {
-        status: 503,
-        headers: securityHeaders({
-          "Content-Type": "text/html; charset=utf-8",
-          "Cache-Control": "no-store",
-        }),
-      });
-    }
+    return withSession(request, configuredEnv, pathname);
   },
 };
