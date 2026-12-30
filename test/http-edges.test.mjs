@@ -1,6 +1,4 @@
 import assert from "node:assert/strict";
-import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
@@ -11,46 +9,10 @@ import { createAppServer } from "../src/server.mjs";
 import { createCoordinatorManager } from "../src/state.mjs";
 import { asRecord } from "../src/untrusted.mjs";
 import worker from "../worker/index.mjs";
-import { listen } from "./helpers.mjs";
+import { listen, target, tempDir, threadState } from "./helpers.mjs";
 
 const publicDir = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "public");
 const quiet = { info() {}, error() {} };
-
-/** What T3 Code reports of a thread at rest. */
-function threadState(over = {}) {
-  return {
-    status: "completed",
-    latestRunId: "r",
-    updatedAt: null,
-    threadRunning: false,
-    pendingTaskCount: 0,
-    watchedPrCount: 0,
-    blockedOnThreadWait: false,
-    waitingForInput: false,
-    leaseLive: false,
-    leaseStartedAt: null,
-    busy: false,
-    ...over,
-  };
-}
-
-function tempDir() {
-  return fs.mkdtempSync(path.join(os.tmpdir(), "trello-edges-"));
-}
-
-/** @param {string} dir */
-function target(dir) {
-  return {
-    id: "alpha",
-    name: "Alpha",
-    description: "Alpha board",
-    trelloUrl: "https://trello.com/b/EXAMPLE1",
-    projectPath: path.join(dir, "alpha"),
-    threadId: "thread-alpha",
-    everyMinutes: 58,
-    prompt: "check",
-  };
-}
 
 test("admin and worker routes answer each refusal and each success", async () => {
   const dir = tempDir();

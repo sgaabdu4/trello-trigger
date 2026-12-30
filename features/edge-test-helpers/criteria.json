@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "outcome": "Nothing changes for a person: three test helpers that were written twice now live once in test/helpers.mjs.",
+  "scope": "Only test files change: threadState, tempDir and target move from edges.test.mjs and http-edges.test.mjs into test/helpers.mjs, word for word. No test is removed or changed; no source file changes.",
+  "undo": "Revert this one commit. Nothing outside Git.",
+  "criteria": [
+    { "id": "edges-still-run", "text": "The edge tests that use the moved helpers still run and pass.",
+      "proof": { "kind": "pin", "file": "test/edges.test.mjs", "test": "each wrong field of a target is named" } },
+    { "id": "http-edges-still-run", "text": "The HTTP edge tests that use the moved helpers still run and pass.",
+      "proof": { "kind": "pin", "file": "test/http-edges.test.mjs", "test": "admin and worker routes answer each refusal and each success" } }
+  ]
+}

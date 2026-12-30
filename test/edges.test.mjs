@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { parseRegisterArgs, runRegister } from "../scripts/register-target.mjs";
@@ -12,44 +11,9 @@ import { discoverBoards } from "../src/discover.mjs";
 import { createNotifier } from "../src/notify.mjs";
 import { createCoordinatorManager } from "../src/state.mjs";
 import { asRecord } from "../src/untrusted.mjs";
+import { target, tempDir, threadState } from "./helpers.mjs";
 
 const quiet = { info() {}, error() {} };
-
-/** What T3 Code reports of a thread at rest. */
-function threadState(over = {}) {
-  return {
-    status: "completed",
-    latestRunId: "r",
-    updatedAt: null,
-    threadRunning: false,
-    pendingTaskCount: 0,
-    watchedPrCount: 0,
-    blockedOnThreadWait: false,
-    waitingForInput: false,
-    leaseLive: false,
-    leaseStartedAt: null,
-    busy: false,
-    ...over,
-  };
-}
-
-function tempDir() {
-  return fs.mkdtempSync(path.join(os.tmpdir(), "trello-edges-"));
-}
-
-/** @param {string} dir */
-function target(dir) {
-  return {
-    id: "alpha",
-    name: "Alpha",
-    description: "Alpha board",
-    trelloUrl: "https://trello.com/b/EXAMPLE1",
-    projectPath: path.join(dir, "alpha"),
-    threadId: "thread-alpha",
-    everyMinutes: 58,
-    prompt: "check",
-  };
-}
 
 test("Access tokens are refused for each broken part", async () => {
   const { publicKey, privateKey } = crypto.generateKeyPairSync("rsa", { modulusLength: 2048 });
